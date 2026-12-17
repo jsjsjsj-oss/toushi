@@ -1,14 +1,20 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
 local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
 
 local ALLY_COLOR = Color3.fromRGB(40, 255, 90)
 local ENEMY_COLOR = Color3.fromRGB(255, 60, 60)
+local NPC_COLOR = Color3.fromRGB(255, 255, 0)
 local MAX_DISTANCE = 100000
+local NPC_MAX_DISTANCE = 500
+local NPC_SCAN_INTERVAL = 0.1
 local ORB_RADIUS = 9
 local LINE_THICKNESS = 1
 local LINE_TRANSPARENCY = 0.5
+
 local boneEnabled = false
 local box2DEnabled = false
 local nameEnabled = false
@@ -16,15 +22,20 @@ local highlightEnabled = false
 local healthEnabled = false
 local lineEnabled = false
 local distEnabled = false
+local npcEnabled = false -- 默认关闭
+
 local function isAlly(player: Player): boolean
 	if player == LocalPlayer then return false end
 	if not LocalPlayer.Team or not player.Team then return false end
 	if LocalPlayer.Neutral or player.Neutral then return false end
 	return player.Team == LocalPlayer.Team
 end
+
 local function colorFor(player: Player): Color3
 	return isAlly(player) and ALLY_COLOR or ENEMY_COLOR
 end
+
+-- ================= UI =================
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "TeamESP"
 screenGui.ResetOnSpawn = false
@@ -32,6 +43,69 @@ screenGui.IgnoreGuiInset = true
 screenGui.DisplayOrder = 2147483647
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Global
 screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+-- 左下角弹窗容器
+local notifyContainer = Instance.new("Frame")
+notifyContainer.Name = "NotifyContainer"
+notifyContainer.AnchorPoint = Vector2.new(0, 1)
+notifyContainer.Position = UDim2.new(0, 10, 1, -10)
+notifyContainer.Size = UDim2.fromOffset(150, 200)
+notifyContainer.BackgroundTransparency = 1
+notifyContainer.Parent = screenGui
+
+local notifyList = Instance.new("UIListLayout")
+notifyList.Parent = notifyContainer
+notifyList.SortOrder = Enum.SortOrder.LayoutOrder
+notifyList.VerticalAlignment = Enum.VerticalAlignment.Bottom
+notifyList.Padding = UDim.new(0, 4)
+
+local function playToggleSound()
+	local s = Instance.new("Sound")
+	s.SoundId = "rbxasset://sounds/electronicpingshort.wav"
+	s.Volume = 0.7
+	s.Parent = screenGui
+	s:Play()
+	task.delay(1, function()
+		s:Destroy()
+	end)
+end
+
+local function showNotify(text: string, color: Color3?)
+	local notifyGui = Instance.new("Frame")
+	notifyGui.Size = UDim2.fromOffset(135, 24)
+	notifyGui.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+	notifyGui.BackgroundTransparency = 0.2
+	notifyGui.BorderSizePixel = 0
+	notifyGui.Parent = notifyContainer
+	Instance.new("UICorner", notifyGui).CornerRadius = UDim.new(0, 4)
+
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.fromOffset(3, 24)
+	bar.BackgroundColor3 = color or Color3.fromRGB(0, 170, 255)
+	bar.BorderSizePixel = 0
+	bar.Parent = notifyGui
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(1, -12, 1, 0)
+	label.Position = UDim2.fromOffset(8, 0)
+	label.BackgroundTransparency = 1
+	label.Text = text
+	label.TextColor3 = Color3.new(1, 1, 1)
+	label.Font = Enum.Font.GothamMedium
+	label.TextSize = 10
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.Parent = notifyGui
+
+	task.delay(1.6, function()
+		TweenService:Create(notifyGui, TweenInfo.new(0.25), {BackgroundTransparency = 1}):Play()
+		TweenService:Create(label, TweenInfo.new(0.25), {TextTransparency = 1}):Play()
+		TweenService:Create(bar, TweenInfo.new(0.25), {BackgroundTransparency = 1}):Play()
+		task.wait(0.25)
+		notifyGui:Destroy()
+	end)
+end
+
+-- 顶部中央圆球
 local antennaOrb = Instance.new("Frame")
 antennaOrb.Name = "AntennaOrb"
 antennaOrb.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -45,6 +119,8 @@ Instance.new("UICorner", antennaOrb).CornerRadius = UDim.new(1, 0)
 local oStroke = Instance.new("UIStroke", antennaOrb)
 oStroke.Color = Color3.new(1, 1, 1)
 oStroke.Thickness = 2
+
+-- 悬浮显示/隐藏按钮
 local toggleUiBtn = Instance.new("TextButton")
 toggleUiBtn.Size = UDim2.fromOffset(36, 36)
 toggleUiBtn.Position = UDim2.new(1, -50, 0, 200)
@@ -56,8 +132,10 @@ toggleUiBtn.TextSize = 20
 toggleUiBtn.Parent = screenGui
 Instance.new("UICorner", toggleUiBtn).CornerRadius = UDim.new(1, 0)
 Instance.new("UIStroke", toggleUiBtn).Color = Color3.fromRGB(100, 100, 100)
+
+-- 设置面板
 local uiFrame = Instance.new("Frame")
-uiFrame.Size = UDim2.fromOffset(150, 120) 
+uiFrame.Size = UDim2.fromOffset(150, 240)
 uiFrame.Position = UDim2.new(1, -160, 0, 20)
 uiFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
 uiFrame.BackgroundTransparency = 0.2
@@ -65,11 +143,13 @@ uiFrame.BorderSizePixel = 0
 uiFrame.Active = true
 uiFrame.Parent = screenGui
 Instance.new("UICorner", uiFrame).CornerRadius = UDim.new(0, 6)
+
 local titleBar = Instance.new("Frame")
 titleBar.Size = UDim2.new(1, 0, 0, 24)
 titleBar.BackgroundTransparency = 1
 titleBar.Active = true
 titleBar.Parent = uiFrame
+
 local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -60, 1, 0)
 title.BackgroundTransparency = 1
@@ -80,6 +160,7 @@ title.TextSize = 12
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Position = UDim2.new(0, 10, 0, 0)
 title.Parent = titleBar
+
 local minBtn = Instance.new("TextButton")
 minBtn.Size = UDim2.fromOffset(24, 24)
 minBtn.Position = UDim2.new(1, -48, 0, 0)
@@ -89,6 +170,7 @@ minBtn.TextColor3 = Color3.new(1, 1, 1)
 minBtn.Font = Enum.Font.GothamBold
 minBtn.TextSize = 18
 minBtn.Parent = titleBar
+
 local closeBtn = Instance.new("TextButton")
 closeBtn.Size = UDim2.fromOffset(24, 24)
 closeBtn.Position = UDim2.new(1, -24, 0, 0)
@@ -98,6 +180,7 @@ closeBtn.TextColor3 = Color3.new(1, 1, 1)
 closeBtn.Font = Enum.Font.GothamBold
 closeBtn.TextSize = 14
 closeBtn.Parent = titleBar
+
 local scrollFrame = Instance.new("ScrollingFrame")
 scrollFrame.Size = UDim2.new(1, 0, 1, -26)
 scrollFrame.Position = UDim2.new(0, 0, 0, 26)
@@ -105,79 +188,43 @@ scrollFrame.BackgroundTransparency = 1
 scrollFrame.BorderSizePixel = 0
 scrollFrame.ScrollBarThickness = 2
 scrollFrame.ScrollBarImageColor3 = Color3.fromRGB(150, 150, 150)
-scrollFrame.CanvasSize = UDim2.fromOffset(0, 7 * 27)
+scrollFrame.CanvasSize = UDim2.fromOffset(0, 8 * 27)
 scrollFrame.ScrollingDirection = Enum.ScrollingDirection.Y
 scrollFrame.Parent = uiFrame
-local boneBtn = Instance.new("TextButton")
-boneBtn.Size = UDim2.new(0.9, 0, 0, 24)
-boneBtn.Position = UDim2.new(0.05, 0, 0, 0)
-boneBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
-boneBtn.Text = "骨骼透视: 关"
-boneBtn.TextColor3 = Color3.new(1, 1, 1)
-boneBtn.Font = Enum.Font.GothamBold
-boneBtn.TextSize = 12
-boneBtn.Parent = scrollFrame
-Instance.new("UICorner", boneBtn).CornerRadius = UDim.new(0, 4)
-local box2DBtn = Instance.new("TextButton")
-box2DBtn.Size = UDim2.new(0.9, 0, 0, 24)
-box2DBtn.Position = UDim2.new(0.05, 0, 0, 27)
-box2DBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
-box2DBtn.Text = "2D方框: 关"
-box2DBtn.TextColor3 = Color3.new(1, 1, 1)
-box2DBtn.Font = Enum.Font.GothamBold
-box2DBtn.TextSize = 12
-box2DBtn.Parent = scrollFrame
-Instance.new("UICorner", box2DBtn).CornerRadius = UDim.new(0, 4)
-local nameBtn = Instance.new("TextButton")
-nameBtn.Size = UDim2.new(0.9, 0, 0, 24)
-nameBtn.Position = UDim2.new(0.05, 0, 0, 54)
-nameBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
-nameBtn.Text = "名字显示: 关"
-nameBtn.TextColor3 = Color3.new(1, 1, 1)
-nameBtn.Font = Enum.Font.GothamBold
-nameBtn.TextSize = 12
-nameBtn.Parent = scrollFrame
-Instance.new("UICorner", nameBtn).CornerRadius = UDim.new(0, 4)
-local highlightBtn = Instance.new("TextButton")
-highlightBtn.Size = UDim2.new(0.9, 0, 0, 24)
-highlightBtn.Position = UDim2.new(0.05, 0, 0, 81)
-highlightBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
-highlightBtn.Text = "模型高亮: 关"
-highlightBtn.TextColor3 = Color3.new(1, 1, 1)
-highlightBtn.Font = Enum.Font.GothamBold
-highlightBtn.TextSize = 12
-highlightBtn.Parent = scrollFrame
-Instance.new("UICorner", highlightBtn).CornerRadius = UDim.new(0, 4)
-local healthBtn = Instance.new("TextButton")
-healthBtn.Size = UDim2.new(0.9, 0, 0, 24)
-healthBtn.Position = UDim2.new(0.05, 0, 0, 108)
-healthBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
-healthBtn.Text = "血条显示: 关"
-healthBtn.TextColor3 = Color3.new(1, 1, 1)
-healthBtn.Font = Enum.Font.GothamBold
-healthBtn.TextSize = 12
-healthBtn.Parent = scrollFrame
-Instance.new("UICorner", healthBtn).CornerRadius = UDim.new(0, 4)
-local lineBtn = Instance.new("TextButton")
-lineBtn.Size = UDim2.new(0.9, 0, 0, 24)
-lineBtn.Position = UDim2.new(0.05, 0, 0, 135)
-lineBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
-lineBtn.Text = "天线连线: 关"
-lineBtn.TextColor3 = Color3.new(1, 1, 1)
-lineBtn.Font = Enum.Font.GothamBold
-lineBtn.TextSize = 12
-lineBtn.Parent = scrollFrame
-Instance.new("UICorner", lineBtn).CornerRadius = UDim.new(0, 4)
-local distBtn = Instance.new("TextButton")
-distBtn.Size = UDim2.new(0.9, 0, 0, 24)
-distBtn.Position = UDim2.new(0.05, 0, 0, 162)
-distBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
-distBtn.Text = "距离显示: 关"
-distBtn.TextColor3 = Color3.new(1, 1, 1)
-distBtn.Font = Enum.Font.GothamBold
-distBtn.TextSize = 12
-distBtn.Parent = scrollFrame
-Instance.new("UICorner", distBtn).CornerRadius = UDim.new(0, 4)
+
+local function createToggleBtn(text, y, default, callback)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(0.9, 0, 0, 24)
+	btn.Position = UDim2.new(0.05, 0, 0, y)
+	btn.BackgroundColor3 = default and Color3.fromRGB(50, 180, 90) or Color3.fromRGB(80, 80, 80)
+	btn.Text = text .. ": " .. (default and "开" or "关")
+	btn.TextColor3 = default and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.Parent = scrollFrame
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 4)
+
+	local state = default
+	btn.MouseButton1Click:Connect(function()
+		state = not state
+		btn.Text = text .. ": " .. (state and "开" or "关")
+		btn.BackgroundColor3 = state and Color3.fromRGB(50, 180, 90) or Color3.fromRGB(80, 80, 80)
+		btn.TextColor3 = state and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
+		playToggleSound()
+		showNotify(text .. (state and " 已开启" or " 已关闭"), state and Color3.fromRGB(50, 200, 100) or Color3.fromRGB(255, 80, 80))
+		callback(state)
+	end)
+	return btn
+end
+
+createToggleBtn("骨骼透视", 0, boneEnabled, function(s) boneEnabled = s end)
+createToggleBtn("2D方框", 27, box2DEnabled, function(s) box2DEnabled = s end)
+createToggleBtn("名字显示", 54, nameEnabled, function(s) nameEnabled = s end)
+createToggleBtn("模型高亮", 81, highlightEnabled, function(s) highlightEnabled = s end)
+createToggleBtn("血条显示", 108, healthEnabled, function(s) healthEnabled = s end)
+createToggleBtn("天线连线", 135, lineEnabled, function(s) lineEnabled = s end)
+createToggleBtn("距离显示", 162, distEnabled, function(s) distEnabled = s end)
+createToggleBtn("NPC透视", 189, npcEnabled, function(s) npcEnabled = s end)
 
 toggleUiBtn.MouseButton1Click:Connect(function()
 	uiFrame.Visible = not uiFrame.Visible
@@ -219,7 +266,7 @@ minBtn.MouseButton1Click:Connect(function()
 		scrollFrame.Visible = false
 		minBtn.Text = "+"
 	else
-		uiFrame.Size = UDim2.fromOffset(150, 120)
+		uiFrame.Size = UDim2.fromOffset(150, 240)
 		scrollFrame.Visible = true
 		minBtn.Text = "-"
 	end
@@ -229,55 +276,7 @@ closeBtn.MouseButton1Click:Connect(function()
 	screenGui:Destroy()
 end)
 
-boneBtn.MouseButton1Click:Connect(function()
-	boneEnabled = not boneEnabled
-	boneBtn.Text = "骨骼透视: " .. (boneEnabled and "开" or "关")
-	boneBtn.BackgroundColor3 = boneEnabled and Color3.fromRGB(255, 150, 50) or Color3.fromRGB(80, 80, 80)
-	boneBtn.TextColor3 = boneEnabled and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
-end)
-
-box2DBtn.MouseButton1Click:Connect(function()
-	box2DEnabled = not box2DEnabled
-	box2DBtn.Text = "2D方框: " .. (box2DEnabled and "开" or "关")
-	box2DBtn.BackgroundColor3 = box2DEnabled and Color3.fromRGB(200, 100, 255) or Color3.fromRGB(80, 80, 80)
-	box2DBtn.TextColor3 = box2DEnabled and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
-end)
-
-nameBtn.MouseButton1Click:Connect(function()
-	nameEnabled = not nameEnabled
-	nameBtn.Text = "名字显示: " .. (nameEnabled and "开" or "关")
-	nameBtn.BackgroundColor3 = nameEnabled and Color3.fromRGB(255, 255, 100) or Color3.fromRGB(80, 80, 80)
-	nameBtn.TextColor3 = nameEnabled and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
-end)
-
-highlightBtn.MouseButton1Click:Connect(function()
-	highlightEnabled = not highlightEnabled
-	highlightBtn.Text = "模型高亮: " .. (highlightEnabled and "开" or "关")
-	highlightBtn.BackgroundColor3 = highlightEnabled and Color3.fromRGB(255, 200, 50) or Color3.fromRGB(80, 80, 80)
-	highlightBtn.TextColor3 = highlightEnabled and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
-end)
-
-healthBtn.MouseButton1Click:Connect(function()
-	healthEnabled = not healthEnabled
-	healthBtn.Text = "血条显示: " .. (healthEnabled and "开" or "关")
-	healthBtn.BackgroundColor3 = healthEnabled and Color3.fromRGB(255, 80, 80) or Color3.fromRGB(80, 80, 80)
-	healthBtn.TextColor3 = healthEnabled and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
-end)
-
-lineBtn.MouseButton1Click:Connect(function()
-	lineEnabled = not lineEnabled
-	lineBtn.Text = "天线连线: " .. (lineEnabled and "开" or "关")
-	lineBtn.BackgroundColor3 = lineEnabled and Color3.fromRGB(0, 200, 255) or Color3.fromRGB(80, 80, 80)
-	lineBtn.TextColor3 = lineEnabled and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
-end)
-
-distBtn.MouseButton1Click:Connect(function()
-	distEnabled = not distEnabled
-	distBtn.Text = "距离显示: " .. (distEnabled and "开" or "关")
-	distBtn.BackgroundColor3 = distEnabled and Color3.fromRGB(150, 255, 150) or Color3.fromRGB(80, 80, 80)
-	distBtn.TextColor3 = distEnabled and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
-end)
-
+-- ================= 玩家透视逻辑 =================
 local BONE_LINKS = {
 	{"Head", "UpperTorso"}, {"UpperTorso", "LowerTorso"}, {"UpperTorso", "LeftUpperArm"},
 	{"LeftUpperArm", "LeftLowerArm"}, {"LeftLowerArm", "LeftHand"}, {"UpperTorso", "RightUpperArm"},
@@ -304,6 +303,10 @@ local function clearBones(entry)
 		entry.highlight:Destroy()
 		entry.highlight = nil
 	end
+	if entry.billboard then
+		entry.billboard:Destroy()
+		entry.billboard = nil
+	end
 end
 
 local function createTag(character: Model, player: Player)
@@ -315,7 +318,7 @@ local function createTag(character: Model, player: Player)
 
 	local billboard = Instance.new("BillboardGui")
 	billboard.Name = "TeamTag"
-	billboard.Size = UDim2.fromOffset(70, 36) 
+	billboard.Size = UDim2.fromOffset(70, 36)
 	billboard.StudsOffset = Vector3.new(0, 2.0, 0)
 	billboard.MaxDistance = MAX_DISTANCE
 	billboard.AlwaysOnTop = true
@@ -330,7 +333,6 @@ local function createTag(character: Model, player: Player)
 	nameLabel.Text = player.DisplayName
 	nameLabel.TextColor3 = color
 	nameLabel.TextStrokeTransparency = 0.4
-	nameLabel.TextScaled = false
 	nameLabel.TextSize = 9
 	nameLabel.Font = Enum.Font.Gotham
 	nameLabel.Visible = nameEnabled
@@ -343,7 +345,6 @@ local function createTag(character: Model, player: Player)
 	infoLabel.Text = ""
 	infoLabel.TextColor3 = Color3.new(1, 1, 1)
 	infoLabel.TextStrokeTransparency = 0.4
-	infoLabel.TextScaled = false
 	infoLabel.TextSize = 8
 	infoLabel.Font = Enum.Font.Gotham
 	infoLabel.Visible = false
@@ -391,7 +392,7 @@ local function createTag(character: Model, player: Player)
 	box2DFrame.ZIndex = 5
 	box2DFrame.Visible = false
 	box2DFrame.Parent = screenGui
-	
+
 	local boxStroke = Instance.new("UIStroke", box2DFrame)
 	boxStroke.Color = color
 	boxStroke.Thickness = 1
@@ -437,16 +438,15 @@ end
 
 local function updatePointer(entry)
 	local head = entry.character:FindFirstChild("Head")
-	local cam = workspace.CurrentCamera
 	if not head or not entry.pointer then return end
 
-	local pos, onScreen = cam:WorldToViewportPoint(head.Position)
-	if not onScreen then
+	local pos, onScreen = Camera:WorldToViewportPoint(head.Position)
+	if not onScreen or pos.Z <= 0 then
 		entry.pointer.Visible = false
 		return
 	end
 
-	local vp = cam.ViewportSize
+	local vp = Camera.ViewportSize
 	local tip = Vector2.new(vp.X / 2, ORB_RADIUS)
 	local target = Vector2.new(pos.X, pos.Y)
 	local delta = target - tip
@@ -463,14 +463,13 @@ end
 
 local function updateBones(entry)
 	local char = entry.character
-	local cam = workspace.CurrentCamera
 	for i, line in entry.bones do
 		local link = BONE_LINKS[i]
 		local a = char:FindFirstChild(link[1])
 		local b = char:FindFirstChild(link[2])
 		if a and b then
-			local pa, onA = cam:WorldToViewportPoint(a.Position)
-			local pb, onB = cam:WorldToViewportPoint(b.Position)
+			local pa, onA = Camera:WorldToViewportPoint(a.Position)
+			local pb, onB = Camera:WorldToViewportPoint(b.Position)
 			if onA and onB then
 				line.Visible = true
 				local va = Vector2.new(pa.X, pa.Y)
@@ -489,11 +488,9 @@ end
 
 local function updateBox2D(entry)
 	local char = entry.character
-	local cam = workspace.CurrentCamera
 	if not char or not char.PrimaryPart or not entry.box2DFrame then return end
 
 	local cframe, size = char:GetBoundingBox()
-	
 	local localCorners = {
 		Vector3.new(size.X/2, size.Y/2, size.Z/2),
 		Vector3.new(size.X/2, size.Y/2, -size.Z/2),
@@ -511,8 +508,8 @@ local function updateBox2D(entry)
 
 	for _, localPos in localCorners do
 		local worldPos = cframe:PointToWorldSpace(localPos)
-		local screenPos, onScreen = cam:WorldToViewportPoint(worldPos)
-		if onScreen then
+		local screenPos, onScreen = Camera:WorldToViewportPoint(worldPos)
+		if onScreen and screenPos.Z > 0 then
 			visible = true
 			if screenPos.X < minX then minX = screenPos.X end
 			if screenPos.X > maxX then maxX = screenPos.X end
@@ -537,18 +534,13 @@ task.spawn(function()
 			local newColor = colorFor(player)
 			if entry.color ~= newColor then
 				entry.color = newColor
-				
 				entry.nameLabel.TextColor3 = newColor
 				entry.barFill.BackgroundColor3 = newColor
-				if entry.highlight then
-					entry.highlight.FillColor = newColor
-					entry.highlight.OutlineColor = newColor
-				end
+				entry.highlight.FillColor = newColor
+				entry.highlight.OutlineColor = newColor
 				entry.pointer.BackgroundColor3 = newColor
-				
 				local stroke = entry.box2DFrame:FindFirstChildOfClass("UIStroke")
 				if stroke then stroke.Color = newColor end
-				
 				for _, line in entry.bones do
 					line.BackgroundColor3 = newColor
 				end
@@ -557,13 +549,155 @@ task.spawn(function()
 	end
 end)
 
+-- ================= NPC 透视逻辑（不改底层，小框版） =================
+local npcTracked = {}
+
+local function isPlayerCharacter(model: Model): boolean
+	for _, plr in Players:GetPlayers() do
+		if plr.Character == model then
+			return true
+		end
+	end
+	return false
+end
+
+local function isNPC(model: Model): boolean
+	if not model or not model:IsA("Model") then
+		return false
+	end
+	if isPlayerCharacter(model) then
+		return false
+	end
+	return model:FindFirstChildOfClass("Humanoid") ~= nil
+end
+
+local function clearNpcEntry(entry)
+	if entry.highlight then
+		entry.highlight:Destroy()
+	end
+	if entry.tag then
+		entry.tag:Destroy()
+	end
+	if entry.boxPart then
+		entry.boxPart:Destroy()
+	end
+end
+
+local function createNpcTag(model: Model)
+	local head = model:FindFirstChild("Head")
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if not head or not hum then
+		return
+	end
+
+	if npcTracked[model] then
+		clearNpcEntry(npcTracked[model])
+		npcTracked[model] = nil
+	end
+
+	-- 小名字标签
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "NPC_ESP_Tag"
+	billboard.Size = UDim2.fromOffset(42, 11)
+	billboard.StudsOffset = Vector3.new(0, 1.2, 0)
+	billboard.MaxDistance = NPC_MAX_DISTANCE
+	billboard.AlwaysOnTop = true
+	billboard.Adornee = head
+	billboard.Enabled = npcEnabled
+	billboard.Parent = head
+
+	local nameLabel = Instance.new("TextLabel")
+	nameLabel.Size = UDim2.new(1, 0, 1, 0)
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.Text = model.Name
+	nameLabel.TextColor3 = NPC_COLOR
+	nameLabel.TextStrokeTransparency = 0.4
+	nameLabel.TextScaled = false
+	nameLabel.TextSize = 8
+	nameLabel.Font = Enum.Font.GothamBold
+	nameLabel.Parent = billboard
+
+	-- 小框：在头部位置创建一个固定大小的小部件，只框 NPC 体型大小，不框巨大碰撞箱
+	local boxPart = Instance.new("Part")
+	boxPart.Name = "NPC_ESP_Box"
+	boxPart.Size = Vector3.new(3, 5, 2) -- 小框尺寸
+	boxPart.Transparency = 1
+	boxPart.Anchored = false
+	boxPart.CanCollide = false
+	boxPart.CanTouch = false
+	boxPart.CanQuery = false
+	boxPart.Massless = true
+	boxPart.CFrame = head.CFrame
+	boxPart.Parent = model
+
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = head
+	weld.Part1 = boxPart
+	weld.Parent = boxPart
+
+	local highlight = Instance.new("Highlight")
+	highlight.Name = "NPC_ESP_Highlight"
+	highlight.FillColor = NPC_COLOR
+	highlight.FillTransparency = 0.8
+	highlight.OutlineColor = NPC_COLOR
+	highlight.OutlineTransparency = 0
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.Adornee = boxPart
+	highlight.Enabled = npcEnabled
+	highlight.Parent = model
+
+	npcTracked[model] = {
+		model = model,
+		hum = hum,
+		tag = billboard,
+		highlight = highlight,
+		boxPart = boxPart,
+	}
+end
+
+task.spawn(function()
+	while task.wait(NPC_SCAN_INTERVAL) do
+		for _, obj in workspace:GetDescendants() do
+			if obj:IsA("Model") and isNPC(obj) and not npcTracked[obj] then
+				createNpcTag(obj)
+			end
+		end
+	end
+end)
+
+RunService.RenderStepped:Connect(function()
+	local camPos = Camera.CFrame.Position
+
+	for model, entry in pairs(npcTracked) do
+		if not model.Parent then
+			clearNpcEntry(entry)
+			npcTracked[model] = nil
+			continue
+		end
+
+		local head = model:FindFirstChild("Head")
+		local hum = entry.hum
+
+		if not head or not hum or hum.Health <= 0 or not npcEnabled then
+			entry.tag.Enabled = false
+			entry.highlight.Enabled = false
+		else
+			local dist = (head.Position - camPos).Magnitude
+			local visible = dist <= NPC_MAX_DISTANCE
+			entry.tag.Enabled = visible
+			entry.highlight.Enabled = visible
+		end
+	end
+end)
+
+-- ================= 统一渲染（玩家） =================
 RunService.RenderStepped:Connect(function()
 	antennaOrb.Visible = lineEnabled
-	
+
 	local myChar = LocalPlayer.Character
 	local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
-	
-	for player, entry in tracked do
+
+	for player, entry in pairs(tracked) do
 		if not entry.character.Parent then
 			clearBones(entry)
 			tracked[player] = nil
@@ -571,14 +705,15 @@ RunService.RenderStepped:Connect(function()
 			if entry.billboard then
 				entry.billboard.Enabled = nameEnabled or healthEnabled or distEnabled
 			end
-			
+
 			entry.nameLabel.Visible = nameEnabled
 			entry.barBack.Visible = healthEnabled
-			
+
 			if distEnabled then
 				entry.infoLabel.Visible = true
-				if myHRP and entry.character.PrimaryPart then
-					local dist = math.floor((entry.character.PrimaryPart.Position - myHRP.Position).Magnitude)
+				if myHRP and (entry.character.PrimaryPart or entry.character:FindFirstChild("HumanoidRootPart")) then
+					local targetPart = entry.character.PrimaryPart or entry.character:FindFirstChild("HumanoidRootPart")
+					local dist = math.floor((targetPart.Position - myHRP.Position).Magnitude)
 					entry.infoLabel.Text = tostring(dist) .. "m"
 				else
 					entry.infoLabel.Text = ""
@@ -586,11 +721,11 @@ RunService.RenderStepped:Connect(function()
 			else
 				entry.infoLabel.Visible = false
 			end
-			
+
 			if entry.highlight then
 				entry.highlight.Enabled = highlightEnabled
 			end
-			
+
 			if boneEnabled then
 				ensureBones(entry)
 				updateBones(entry)
@@ -599,13 +734,13 @@ RunService.RenderStepped:Connect(function()
 					line.Visible = false
 				end
 			end
-			
+
 			if lineEnabled then
 				updatePointer(entry)
 			else
 				if entry.pointer then entry.pointer.Visible = false end
 			end
-			
+
 			if box2DEnabled then
 				updateBox2D(entry)
 			else
@@ -615,6 +750,7 @@ RunService.RenderStepped:Connect(function()
 	end
 end)
 
+-- ================= 玩家加载 =================
 local function onCharacterAdded(player: Player, character: Model)
 	if player == LocalPlayer then return end
 	task.defer(function()
@@ -632,7 +768,7 @@ local function onPlayerAdded(player: Player)
 		onCharacterAdded(player, character)
 	end)
 	if player.Character then
-		onCharacterAdded(player, player.Character)
+		onPlayerAdded(player, player.Character)
 	end
 end
 
