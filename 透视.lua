@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
+local SoundService = game:GetService("SoundService")
 local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
@@ -34,10 +35,15 @@ local function colorFor(player: Player): Color3
 	return isAlly(player) and ALLY_COLOR or ENEMY_COLOR
 end
 
--- 前置声明（按钮回调里会调用）
+-- 前置声明
 local applyToggles
 local applyNpcToggle
 local refreshNpcAll
+local updateFooter
+local tracked = {}
+local npcRecords = {}
+local clearBones
+local destroyNpcVisuals
 
 -- ================= UI =================
 local screenGui = Instance.new("ScreenGui")
@@ -48,19 +54,93 @@ screenGui.DisplayOrder = 2147483647
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Global
 screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
--- 连接集中管理，关闭UI时统一断开
 local connections = {}
 local function conn(c)
 	connections[#connections + 1] = c
 	return c
 end
 
--- 左下角弹窗容器
+-- ============ 音效 ============
+local function playSound(id, volume, speed)
+	local s = Instance.new("Sound")
+	s.SoundId = id
+	s.Volume = volume or 0.6
+	s.PlaybackSpeed = speed or 1
+	s.Parent = SoundService
+	s:Play()
+	task.delay(1.5, function()
+		if s.Parent then s:Destroy() end
+	end)
+end
+
+local function playToggleSound()
+	playSound("rbxasset://sounds/electronicpingshort.wav", 0.55, 1.05)
+end
+
+-- 显示/隐藏面板：轻快“嗖”
+local function playPanelToggleSound(showing)
+	playSound("rbxasset://sounds/swoosh.wav", 0.55, showing and 1.4 or 0.85)
+end
+
+-- 最小化：上扬 / 展开下降，两个方向两个音
+local function playMinimizeSound(minimizing)
+	playSound("rbxasset://sounds/electronicpingshort.wav", 0.5, minimizing and 1.35 or 0.9)
+end
+
+-- 关闭专属音效：下滑“嗖——” + 低音“咚”
+local function playCloseSound()
+	local swoosh = Instance.new("Sound")
+	swoosh.SoundId = "rbxasset://sounds/swoosh.wav"
+	swoosh.Volume = 0.8
+	swoosh.PlaybackSpeed = 1
+	swoosh.Parent = SoundService
+	swoosh:Play()
+	TweenService:Create(swoosh, TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {PlaybackSpeed = 0.5}):Play()
+
+	task.delay(0.13, function()
+		local thud = Instance.new("Sound")
+		thud.SoundId = "rbxasset://sounds/hit.wav"
+		thud.Volume = 0.5
+		thud.PlaybackSpeed = 0.55
+		thud.Parent = SoundService
+		thud:Play()
+		task.delay(0.8, function() if thud.Parent then thud:Destroy() end end)
+	end)
+
+	task.delay(1.2, function() if swoosh.Parent then swoosh:Destroy() end end)
+end
+
+-- 关闭前：把所有功能全部关掉并清干净
+local function disableAllFeatures()
+	boneEnabled = false
+	box2DEnabled = false
+	nameEnabled = false
+	highlightEnabled = false
+	healthEnabled = false
+	lineEnabled = false
+	distEnabled = false
+	npcEnabled = false
+
+	if antennaOrb then antennaOrb.Visible = false end
+
+	-- 清玩家身上的全部可视化
+	for player, entry in pairs(tracked) do
+		clearBones(entry)
+		tracked[player] = nil
+	end
+	-- 清 NPC 身上的全部可视化
+	for model in pairs(npcRecords) do
+		destroyNpcVisuals(model)
+	end
+	if typeof(updateFooter) == "function" then updateFooter() end
+end
+
+-- ============ 左下角弹窗 ============
 local notifyContainer = Instance.new("Frame")
 notifyContainer.Name = "NotifyContainer"
 notifyContainer.AnchorPoint = Vector2.new(0, 1)
 notifyContainer.Position = UDim2.new(0, 10, 1, -10)
-notifyContainer.Size = UDim2.fromOffset(110, 150)
+notifyContainer.Size = UDim2.fromOffset(120, 150)
 notifyContainer.BackgroundTransparency = 1
 notifyContainer.ClipsDescendants = false
 notifyContainer.Parent = screenGui
@@ -69,60 +149,53 @@ local notifyList = Instance.new("UIListLayout")
 notifyList.Parent = notifyContainer
 notifyList.SortOrder = Enum.SortOrder.LayoutOrder
 notifyList.VerticalAlignment = Enum.VerticalAlignment.Bottom
-notifyList.Padding = UDim.new(0, 3)
+notifyList.Padding = UDim.new(0, 4)
 
-local function playToggleSound()
-	local s = Instance.new("Sound")
-	s.SoundId = "rbxasset://sounds/electronicpingshort.wav"
-	s.Volume = 0.7
-	s.PlayOnRemove = true
-	s.Parent = screenGui
-	s:Destroy()
-end
-
--- 弹窗：从左向右滑入，消失时向左滑出
 local function showNotify(text: string, color: Color3?)
-	-- 外层占位槽由 UIListLayout 管理，内层负责动画
 	local slot = Instance.new("Frame")
-	slot.Size = UDim2.fromOffset(100, 18)
+	slot.Size = UDim2.fromOffset(110, 20)
 	slot.BackgroundTransparency = 1
 	slot.Parent = notifyContainer
 
 	local notifyGui = Instance.new("Frame")
 	notifyGui.Size = UDim2.new(1, 0, 1, 0)
-	notifyGui.Position = UDim2.new(0, -120, 0, 0)  -- 初始在屏幕左侧外
-	notifyGui.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
-	notifyGui.BackgroundTransparency = 0.2
+	notifyGui.Position = UDim2.new(0, -130, 0, 0)
+	notifyGui.BackgroundColor3 = Color3.fromRGB(16, 18, 26)
+	notifyGui.BackgroundTransparency = 0.15
 	notifyGui.BorderSizePixel = 0
 	notifyGui.Parent = slot
-	Instance.new("UICorner", notifyGui).CornerRadius = UDim.new(0, 3)
+	Instance.new("UICorner", notifyGui).CornerRadius = UDim.new(0, 6)
+	local nStroke = Instance.new("UIStroke", notifyGui)
+	nStroke.Color = Color3.fromRGB(80, 90, 120)
+	nStroke.Thickness = 1
+	nStroke.Transparency = 0.55
 
 	local bar = Instance.new("Frame")
-	bar.Size = UDim2.fromOffset(2, 18)
+	bar.Size = UDim2.fromOffset(3, 20)
 	bar.BackgroundColor3 = color or Color3.fromRGB(0, 170, 255)
 	bar.BorderSizePixel = 0
 	bar.Parent = notifyGui
+	Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
 
 	local label = Instance.new("TextLabel")
-	label.Size = UDim2.new(1, -8, 1, 0)
-	label.Position = UDim2.fromOffset(5, 0)
+	label.Size = UDim2.new(1, -10, 1, 0)
+	label.Position = UDim2.fromOffset(7, 0)
 	label.BackgroundTransparency = 1
 	label.Text = text
-	label.TextColor3 = Color3.new(1, 1, 1)
+	label.TextColor3 = Color3.fromRGB(235, 238, 248)
 	label.Font = Enum.Font.GothamMedium
-	label.TextSize = 8
+	label.TextSize = 9
 	label.TextXAlignment = Enum.TextXAlignment.Left
 	label.Parent = notifyGui
 
-	-- 从左往右滑入就位
 	TweenService:Create(notifyGui, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Position = UDim2.new(0, 0, 0, 0)}):Play()
 
 	task.delay(1.5, function()
 		TweenService:Create(notifyGui, TweenInfo.new(0.2), {BackgroundTransparency = 1}):Play()
 		TweenService:Create(label, TweenInfo.new(0.2), {TextTransparency = 1}):Play()
 		TweenService:Create(bar, TweenInfo.new(0.2), {BackgroundTransparency = 1}):Play()
-		-- 向左滑出
-		TweenService:Create(notifyGui, TweenInfo.new(0.2), {Position = UDim2.new(0, -120, 0, 0)}):Play()
+		TweenService:Create(nStroke, TweenInfo.new(0.2), {Transparency = 1}):Play()
+		TweenService:Create(notifyGui, TweenInfo.new(0.2), {Position = UDim2.new(0, -130, 0, 0)}):Play()
 		task.wait(0.2)
 		slot:Destroy()
 	end)
@@ -144,118 +217,308 @@ local oStroke = Instance.new("UIStroke", antennaOrb)
 oStroke.Color = Color3.new(1, 1, 1)
 oStroke.Thickness = 2
 
--- 悬浮显示/隐藏按钮
-local toggleUiBtn = Instance.new("TextButton")
-toggleUiBtn.Size = UDim2.fromOffset(40, 40)
-toggleUiBtn.Position = UDim2.new(1, -50, 0, 170)
-toggleUiBtn.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
-toggleUiBtn.Text = "≡"
-toggleUiBtn.TextColor3 = Color3.new(1, 1, 1)
-toggleUiBtn.Font = Enum.Font.GothamBold
-toggleUiBtn.TextSize = 22
-toggleUiBtn.Parent = screenGui
-Instance.new("UICorner", toggleUiBtn).CornerRadius = UDim.new(1, 0)
-Instance.new("UIStroke", toggleUiBtn).Color = Color3.fromRGB(100, 100, 100)
+-- ============ 主面板 ============
+local PANEL_W = 176
+local HEADER_H = 38
+local ROW_H = 26
+local ROWS = 8
+local PANEL_H = HEADER_H + ROWS * ROW_H + 22
 
--- 设置面板：两列布局
 local uiFrame = Instance.new("Frame")
-uiFrame.Size = UDim2.fromOffset(170, 105)
-uiFrame.Position = UDim2.new(1, -178, 0, 15)
-uiFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
-uiFrame.BackgroundTransparency = 0.2
+uiFrame.Name = "Panel"
+uiFrame.Size = UDim2.fromOffset(PANEL_W, PANEL_H)
+uiFrame.Position = UDim2.new(1, -PANEL_W - 10, 0, 14)
+uiFrame.BackgroundColor3 = Color3.fromRGB(15, 17, 25)
+uiFrame.BackgroundTransparency = 0.5
 uiFrame.BorderSizePixel = 0
 uiFrame.Active = true
 uiFrame.Parent = screenGui
-Instance.new("UICorner", uiFrame).CornerRadius = UDim.new(0, 5)
+Instance.new("UICorner", uiFrame).CornerRadius = UDim.new(0, 14)
+
+local panelGrad = Instance.new("UIGradient", uiFrame)
+panelGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(36, 42, 62)),
+	ColorSequenceKeypoint.new(0.6, Color3.fromRGB(20, 23, 36)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(10, 12, 20)),
+})
+panelGrad.Rotation = 105
+
+local panelStroke = Instance.new("UIStroke", uiFrame)
+panelStroke.Color = Color3.fromRGB(110, 150, 235)
+panelStroke.Thickness = 1
+panelStroke.Transparency = 0.5
+
+local uiScale = Instance.new("UIScale", uiFrame)
+uiScale.Scale = 0.95
+task.defer(function()
+	TweenService:Create(uiScale, TweenInfo.new(0.32, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1}):Play()
+	TweenService:Create(uiFrame, TweenInfo.new(0.32), {BackgroundTransparency = 0.04}):Play()
+end)
 
 local titleBar = Instance.new("Frame")
-titleBar.Size = UDim2.new(1, 0, 0, 18)
+titleBar.Size = UDim2.new(1, 0, 0, HEADER_H)
 titleBar.BackgroundTransparency = 1
 titleBar.Active = true
 titleBar.Parent = uiFrame
 
+local accent = Instance.new("Frame")
+accent.Size = UDim2.fromOffset(3, 16)
+accent.Position = UDim2.fromOffset(10, 11)
+accent.BackgroundColor3 = Color3.fromRGB(56, 189, 248)
+accent.BorderSizePixel = 0
+accent.Parent = titleBar
+Instance.new("UICorner", accent).CornerRadius = UDim.new(1, 0)
+local accGrad = Instance.new("UIGradient", accent)
+accGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(96, 165, 250)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(45, 212, 191)),
+})
+accGrad.Rotation = 90
+
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -40, 1, 0)
+title.Size = UDim2.new(1, -76, 1, 0)
+title.Position = UDim2.fromOffset(20, 0)
 title.BackgroundTransparency = 1
-title.Text = "lll透视"
-title.TextColor3 = Color3.new(1, 1, 1)
+title.Text = "筷子透视"
+title.TextColor3 = Color3.fromRGB(240, 243, 252)
 title.Font = Enum.Font.GothamBold
-title.TextSize = 10
+title.TextSize = 13
 title.TextXAlignment = Enum.TextXAlignment.Left
-title.Position = UDim2.new(0, 6, 0, 0)
 title.Parent = titleBar
 
-local minBtn = Instance.new("TextButton")
-minBtn.Size = UDim2.fromOffset(16, 16)
-minBtn.Position = UDim2.new(1, -34, 0, 1)
-minBtn.BackgroundTransparency = 1
-minBtn.Text = "-"
-minBtn.TextColor3 = Color3.new(1, 1, 1)
-minBtn.Font = Enum.Font.GothamBold
-minBtn.TextSize = 14
-minBtn.Parent = titleBar
+local subtitle = Instance.new("TextLabel")
+subtitle.Size = UDim2.new(1, -76, 0, 10)
+subtitle.Position = UDim2.fromOffset(20, 21)
+subtitle.BackgroundTransparency = 1
+subtitle.Text = "玩家/NPC ESP"
+subtitle.TextColor3 = Color3.fromRGB(110, 125, 155)
+subtitle.Font = Enum.Font.Gotham
+subtitle.TextSize = 7
+subtitle.TextXAlignment = Enum.TextXAlignment.Left
+subtitle.Parent = titleBar
 
-local closeBtn = Instance.new("TextButton")
-closeBtn.Size = UDim2.fromOffset(16, 16)
-closeBtn.Position = UDim2.new(1, -18, 0, 1)
-closeBtn.BackgroundTransparency = 1
-closeBtn.Text = "X"
-closeBtn.TextColor3 = Color3.new(1, 1, 1)
-closeBtn.Font = Enum.Font.GothamBold
-closeBtn.TextSize = 10
-closeBtn.Parent = titleBar
-
-local scrollFrame = Instance.new("ScrollingFrame")
-scrollFrame.Size = UDim2.new(1, 0, 1, -18)
-scrollFrame.Position = UDim2.new(0, 0, 0, 18)
-scrollFrame.BackgroundTransparency = 1
-scrollFrame.BorderSizePixel = 0
-scrollFrame.ScrollBarThickness = 1
-scrollFrame.ScrollBarImageColor3 = Color3.fromRGB(150, 150, 150)
-scrollFrame.CanvasSize = UDim2.fromOffset(0, 4 * 20)
-scrollFrame.ScrollingDirection = Enum.ScrollingDirection.Y
-scrollFrame.Parent = uiFrame
-
--- 两列按钮：col=0 左列，col=1 右列
-local function createToggleBtn(text, col, row, default, callback)
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(0.47, 0, 0, 18)
-	btn.Position = UDim2.new(col == 0 and 0.03 or 0.5, 0, 0, row * 20)
-	btn.BackgroundColor3 = default and Color3.fromRGB(50, 180, 90) or Color3.fromRGB(80, 80, 80)
-	btn.Text = text .. ": " .. (default and "开" or "关")
-	btn.TextColor3 = default and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
-	btn.Font = Enum.Font.GothamBold
-	btn.TextSize = 10
-	btn.Parent = scrollFrame
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 3)
-
-	local state = default
-	btn.MouseButton1Click:Connect(function()
-		state = not state
-		btn.Text = text .. ": " .. (state and "开" or "关")
-		btn.BackgroundColor3 = state and Color3.fromRGB(50, 180, 90) or Color3.fromRGB(80, 80, 80)
-		btn.TextColor3 = state and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
-		playToggleSound()
-		showNotify(text .. (state and " 已开启" or " 已关闭"), state and Color3.fromRGB(50, 200, 100) or Color3.fromRGB(255, 80, 80))
-		callback(state)
+local function makeHeaderBtn(text, offset, normalBg, hoverBg, normalTxt, hoverTxt)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.fromOffset(20, 20)
+	b.Position = UDim2.new(1, offset, 0, 9)
+	b.BackgroundColor3 = normalBg
+	b.Text = text
+	b.TextColor3 = normalTxt
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 12
+	b.AutoButtonColor = false
+	b.Parent = titleBar
+	Instance.new("UICorner", b).CornerRadius = UDim.new(1, 0)
+	b.MouseEnter:Connect(function()
+		TweenService:Create(b, TweenInfo.new(0.14), {BackgroundColor3 = hoverBg, TextColor3 = hoverTxt}):Play()
 	end)
-	return btn
+	b.MouseLeave:Connect(function()
+		TweenService:Create(b, TweenInfo.new(0.14), {BackgroundColor3 = normalBg, TextColor3 = normalTxt}):Play()
+	end)
+	return b
 end
 
-createToggleBtn("骨骼透视", 0, 0, boneEnabled,      function(s) boneEnabled = s applyToggles() end)
-createToggleBtn("2D方框",   1, 0, box2DEnabled,     function(s) box2DEnabled = s applyToggles() end)
-createToggleBtn("名字显示", 0, 1, nameEnabled,      function(s) nameEnabled = s applyToggles() end)
-createToggleBtn("模型高亮", 1, 1, highlightEnabled, function(s) highlightEnabled = s applyToggles() end)
-createToggleBtn("血条显示", 0, 2, healthEnabled,     function(s) healthEnabled = s applyToggles() end)
-createToggleBtn("天线连线", 1, 2, lineEnabled,       function(s) lineEnabled = s antennaOrb.Visible = s applyToggles() end)
-createToggleBtn("距离显示", 0, 3, distEnabled,       function(s) distEnabled = s applyToggles() end)
-createToggleBtn("NPC透视",  1, 3, npcEnabled,        function(s) npcEnabled = s applyNpcToggle() end)
+local minBtn = makeHeaderBtn("–", -48, Color3.fromRGB(38, 44, 60), Color3.fromRGB(66, 76, 100),
+	Color3.fromRGB(180, 190, 210), Color3.fromRGB(255, 255, 255))
+local closeBtn = makeHeaderBtn("×", -26, Color3.fromRGB(56, 30, 38), Color3.fromRGB(128, 42, 58),
+	Color3.fromRGB(238, 128, 144), Color3.fromRGB(255, 255, 255))
+
+local divider = Instance.new("Frame")
+divider.Size = UDim2.new(1, -20, 0, 1)
+divider.Position = UDim2.new(0, 10, 0, HEADER_H)
+divider.BackgroundColor3 = Color3.fromRGB(56, 189, 248)
+divider.BackgroundTransparency = 0.6
+divider.BorderSizePixel = 0
+divider.Parent = uiFrame
+local divGrad = Instance.new("UIGradient", divider)
+divGrad.Transparency = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 1),
+	NumberSequenceKeypoint.new(0.5, 0.3),
+	NumberSequenceKeypoint.new(1, 1),
+})
+
+local rowsFrame = Instance.new("Frame")
+rowsFrame.Size = UDim2.new(1, 0, 1, -(HEADER_H + 22))
+rowsFrame.Position = UDim2.new(0, 0, 0, HEADER_H + 4)
+rowsFrame.BackgroundTransparency = 1
+rowsFrame.Parent = uiFrame
+
+-- 记录所有开关的“复位”函数，关闭时用来把 UI 也复位（视觉一致）
+local allSwitches = {}
+
+local function createToggleBtn(text, row, default, callback)
+	local rowBtn = Instance.new("TextButton")
+	rowBtn.Size = UDim2.new(1, -16, 0, 24)
+	rowBtn.Position = UDim2.new(0, 8, 0, row * ROW_H)
+	rowBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	rowBtn.BackgroundTransparency = 0.94
+	rowBtn.BorderSizePixel = 0
+	rowBtn.Text = ""
+	rowBtn.AutoButtonColor = false
+	rowBtn.Parent = rowsFrame
+	Instance.new("UICorner", rowBtn).CornerRadius = UDim.new(0, 7)
+
+	local dot = Instance.new("Frame")
+	dot.Size = UDim2.fromOffset(6, 6)
+	dot.Position = UDim2.new(0, 9, 0.5, -3)
+	dot.BackgroundColor3 = Color3.fromRGB(90, 98, 118)
+	dot.BorderSizePixel = 0
+	dot.Parent = rowBtn
+	Instance.new("UICorner", dot).CornerRadius = UDim.new(1, 0)
+
+	local nameLbl = Instance.new("TextLabel")
+	nameLbl.Size = UDim2.new(1, -62, 1, 0)
+	nameLbl.Position = UDim2.fromOffset(22, 0)
+	nameLbl.BackgroundTransparency = 1
+	nameLbl.Text = text
+	nameLbl.TextColor3 = Color3.fromRGB(200, 208, 224)
+	nameLbl.Font = Enum.Font.GothamMedium
+	nameLbl.TextSize = 11
+	nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+	nameLbl.Parent = rowBtn
+
+	local track = Instance.new("Frame")
+	track.Size = UDim2.fromOffset(32, 16)
+	track.Position = UDim2.new(1, -40, 0.5, -8)
+	track.BackgroundColor3 = Color3.fromRGB(56, 62, 82)
+	track.BorderSizePixel = 0
+	track.Parent = rowBtn
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+	local trackStroke = Instance.new("UIStroke", track)
+	trackStroke.Color = Color3.fromRGB(88, 96, 124)
+	trackStroke.Thickness = 1
+	trackStroke.Transparency = 0.5
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.fromOffset(12, 12)
+	knob.Position = UDim2.fromOffset(2, 2)
+	knob.BackgroundColor3 = Color3.fromRGB(190, 196, 214)
+	knob.BorderSizePixel = 0
+	knob.Parent = track
+	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+	local knobStroke = Instance.new("UIStroke", knob)
+	knobStroke.Color = Color3.fromRGB(255, 255, 255)
+	knobStroke.Thickness = 1
+	knobStroke.Transparency = 0.65
+
+	local state = default
+	local ON = Color3.fromRGB(52, 211, 153)
+	local OFF_TRACK = Color3.fromRGB(56, 62, 82)
+	local ON_TRACK = Color3.fromRGB(21, 68, 50)
+
+	local function applyState(animate)
+		local ti = animate and TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out) or TweenInfo.new(0)
+		TweenService:Create(knob, ti, {
+			Position = state and UDim2.fromOffset(18, 2) or UDim2.fromOffset(2, 2),
+			BackgroundColor3 = state and Color3.fromRGB(240, 255, 248) or Color3.fromRGB(190, 196, 214),
+		}):Play()
+		TweenService:Create(track, ti, {BackgroundColor3 = state and ON_TRACK or OFF_TRACK}):Play()
+		TweenService:Create(trackStroke, ti, {Color = state and ON or Color3.fromRGB(88, 96, 124)}):Play()
+		TweenService:Create(dot, ti, {BackgroundColor3 = state and ON or Color3.fromRGB(90, 98, 118)}):Play()
+		TweenService:Create(nameLbl, ti, {
+			TextColor3 = state and Color3.fromRGB(236, 245, 240) or Color3.fromRGB(200, 208, 224),
+		}):Play()
+		TweenService:Create(rowBtn, ti, {
+			BackgroundColor3 = state and Color3.fromRGB(40, 92, 74) or Color3.fromRGB(255, 255, 255),
+			BackgroundTransparency = state and 0.9 or 0.94,
+		}):Play()
+	end
+
+	allSwitches[#allSwitches + 1] = function()
+		state = false
+		applyState(false)
+	end
+
+	rowBtn.MouseButton1Click:Connect(function()
+		state = not state
+		applyState(true)
+		playToggleSound()
+		showNotify(text .. (state and " 已开启" or " 已关闭"), state and ON or Color3.fromRGB(255, 90, 100))
+		callback(state)
+		updateFooter()
+	end)
+
+	rowBtn.MouseEnter:Connect(function()
+		TweenService:Create(rowBtn, TweenInfo.new(0.12), {BackgroundTransparency = 0.88}):Play()
+	end)
+	rowBtn.MouseLeave:Connect(function()
+		TweenService:Create(rowBtn, TweenInfo.new(0.12), {BackgroundTransparency = state and 0.9 or 0.94}):Play()
+	end)
+
+	applyState(false)
+	return rowBtn
+end
+
+createToggleBtn("骨骼透视", 0, boneEnabled,      function(s) boneEnabled = s applyToggles() end)
+createToggleBtn("2D 方框",  1, box2DEnabled,     function(s) box2DEnabled = s applyToggles() end)
+createToggleBtn("名字显示", 2, nameEnabled,      function(s) nameEnabled = s applyToggles() end)
+createToggleBtn("血条显示", 3, healthEnabled,    function(s) healthEnabled = s applyToggles() end)
+createToggleBtn("模型高亮", 4, highlightEnabled, function(s) highlightEnabled = s applyToggles() end)
+createToggleBtn("天线连线", 5, lineEnabled,       function(s) lineEnabled = s antennaOrb.Visible = s applyToggles() end)
+createToggleBtn("距离显示", 6, distEnabled,       function(s) distEnabled = s applyToggles() end)
+createToggleBtn("NPC 透视",  7, npcEnabled,       function(s) npcEnabled = s applyNpcToggle() end)
+
+local footer = Instance.new("TextLabel")
+footer.Size = UDim2.new(1, -16, 0, 12)
+footer.Position = UDim2.new(0, 8, 1, -17)
+footer.BackgroundTransparency = 1
+footer.Text = ""
+footer.TextColor3 = Color3.fromRGB(120, 132, 155)
+footer.Font = Enum.Font.Gotham
+footer.TextSize = 9
+footer.TextXAlignment = Enum.TextXAlignment.Left
+footer.Parent = uiFrame
+
+updateFooter = function()
+	local n = 0
+	for _, v in ipairs({boneEnabled, box2DEnabled, nameEnabled, highlightEnabled,
+		healthEnabled, lineEnabled, distEnabled, npcEnabled}) do
+		if v then n += 1 end
+	end
+	footer.Text = ("已开启 %d / 8"):format(n)
+end
+updateFooter()
+
+-- 悬浮按钮
+local toggleUiBtn = Instance.new("TextButton")
+toggleUiBtn.Size = UDim2.fromOffset(42, 42)
+toggleUiBtn.Position = UDim2.new(1, -54, 0, PANEL_H + 30)
+toggleUiBtn.BackgroundColor3 = Color3.fromRGB(20, 24, 36)
+toggleUiBtn.Text = "开/关"
+toggleUiBtn.TextColor3 = Color3.fromRGB(125, 211, 252)
+toggleUiBtn.Font = Enum.Font.GothamBold
+toggleUiBtn.TextSize = 18
+toggleUiBtn.AutoButtonColor = false
+toggleUiBtn.Parent = screenGui
+Instance.new("UICorner", toggleUiBtn).CornerRadius = UDim.new(1, 0)
+local tgStroke = Instance.new("UIStroke", toggleUiBtn)
+tgStroke.Color = Color3.fromRGB(56, 189, 248)
+tgStroke.Thickness = 1.5
+tgStroke.Transparency = 0.35
+local tgGrad = Instance.new("UIGradient", toggleUiBtn)
+tgGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(40, 48, 70)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(16, 19, 30)),
+})
+tgGrad.Rotation = 90
+local tgScale = Instance.new("UIScale", toggleUiBtn)
+
+toggleUiBtn.MouseEnter:Connect(function()
+	TweenService:Create(tgScale, TweenInfo.new(0.18, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1.08}):Play()
+end)
+toggleUiBtn.MouseLeave:Connect(function()
+	TweenService:Create(tgScale, TweenInfo.new(0.15), {Scale = 1}):Play()
+end)
 
 toggleUiBtn.MouseButton1Click:Connect(function()
 	uiFrame.Visible = not uiFrame.Visible
+	playPanelToggleSound(uiFrame.Visible)
+	if uiFrame.Visible then
+		uiFrame.BackgroundTransparency = 0.5
+		TweenService:Create(uiFrame, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {BackgroundTransparency = 0.04}):Play()
+	end
 end)
 
--- 拖拽：InputEnded 复位，避免每次拖动累积 input.Changed 连接
 local function makeDraggable(frame, dragArea)
 	local dragging, dragInput, dragStart, startPos
 	conn(dragArea.InputBegan:Connect(function(input)
@@ -287,22 +550,37 @@ end
 makeDraggable(uiFrame, titleBar)
 makeDraggable(toggleUiBtn, toggleUiBtn)
 
+-- 最小化：带音效
 local minimized = false
 minBtn.MouseButton1Click:Connect(function()
 	minimized = not minimized
+	playMinimizeSound(minimized)
 	if minimized then
-		uiFrame.Size = UDim2.fromOffset(170, 18)
-		scrollFrame.Visible = false
+		rowsFrame.Visible = false
+		footer.Visible = false
+		TweenService:Create(uiFrame, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = UDim2.fromOffset(PANEL_W, HEADER_H)}):Play()
 		minBtn.Text = "+"
 	else
-		uiFrame.Size = UDim2.fromOffset(170, 105)
-		scrollFrame.Visible = true
-		minBtn.Text = "-"
+		rowsFrame.Visible = true
+		footer.Visible = true
+		TweenService:Create(uiFrame, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = UDim2.fromOffset(PANEL_W, PANEL_H)}):Play()
+		minBtn.Text = "–"
 	end
 end)
 
+-- 关闭：先关掉全部功能 + 清场，再放关闭音效并销毁 UI
 closeBtn.MouseButton1Click:Connect(function()
-	screenGui:Destroy()
+	for _, reset in ipairs(allSwitches) do
+		reset()
+	end
+	disableAllFeatures()
+	playCloseSound()
+	TweenService:Create(uiScale, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Scale = 0.8}):Play()
+	TweenService:Create(uiFrame, TweenInfo.new(0.22), {BackgroundTransparency = 1}):Play()
+	TweenService:Create(panelStroke, TweenInfo.new(0.22), {Transparency = 1}):Play()
+	task.delay(0.28, function()
+		screenGui:Destroy()
+	end)
 end)
 
 -- ================= 玩家透视逻辑 =================
@@ -315,9 +593,6 @@ local BONE_LINKS = {
 	{"Torso", "Left Arm"}, {"Torso", "Right Arm"}, {"Torso", "Left Leg"}, {"Torso", "Right Leg"}
 }
 
-local tracked = {}
-
--- 开关变化时一次性应用到玩家条目（同时刷新NPC对应功能）
 local function applyTogglesToEntry(entry)
 	if entry.billboard then
 		entry.billboard.Enabled = nameEnabled or healthEnabled or distEnabled
@@ -353,7 +628,7 @@ local function refreshEntryColor(entry, player)
 	end
 end
 
-local function clearBones(entry)
+clearBones = function(entry)
 	for _, line in entry.bones do line:Destroy() end
 	entry.bones = {}
 	if entry.pointer then entry.pointer:Destroy() entry.pointer = nil end
@@ -364,9 +639,13 @@ local function clearBones(entry)
 end
 
 local function createTag(character: Model, player: Player)
-	local head = character:FindFirstChild("Head")
 	local humanoid = character:FindFirstChildOfClass("Humanoid")
-	if not head or not humanoid then return end
+	if not humanoid then return end
+
+	local head = character:FindFirstChild("Head")
+		or character:FindFirstChild("HumanoidRootPart")
+		or character:FindFirstChild("Torso")
+	if not head then return end
 
 	local color = colorFor(player)
 
@@ -513,7 +792,6 @@ local function updatePointer(entry)
 	entry.pointer.Rotation = math.deg(math.atan2(delta.Y, delta.X))
 end
 
--- 屏幕外剔除：离屏较远时跳过全部骨骼投影计算
 local function updateBones(entry)
 	local char = entry.character
 	local centerPart = char:FindFirstChild("HumanoidRootPart")
@@ -609,7 +887,6 @@ applyToggles = function()
 	refreshNpcAll()
 end
 
--- 队伍/中立变化即时换色（事件驱动）
 local function onTeamChanged(player)
 	if player == LocalPlayer then
 		for p, entry in pairs(tracked) do
@@ -631,14 +908,12 @@ local function bindTeamSignals(player)
 end
 bindTeamSignals(LocalPlayer)
 
--- ================= NPC 透视逻辑（NPC镜像玩家功能开关） =================
-local NPC_CREATE_DIST = NPC_MAX_DISTANCE          -- 500：进入即创建
-local NPC_REMOVE_DIST = NPC_MAX_DISTANCE + 100   -- 600：超出才销毁（滞回防抖）
+-- ================= NPC 透视逻辑 =================
+local NPC_CREATE_DIST = NPC_MAX_DISTANCE
+local NPC_REMOVE_DIST = NPC_MAX_DISTANCE + 100
 local NPC_CHECK_INTERVAL = 0.15
-local MAX_HIGHLIGHTS = 30                        -- Highlight 渲染上限以内
+local MAX_HIGHLIGHTS = 30
 
--- 记录结构与玩家 entry 字段一致，直接复用 updateBones/updatePointer/updateBox2D
-local npcRecords = {}
 local activeHighlights = 0
 
 local function findNpcAnchor(model)
@@ -656,7 +931,7 @@ local function findNpcAnchor(model)
 	return anchor
 end
 
-local function destroyNpcVisuals(model)
+destroyNpcVisuals = function(model)
 	local rec = npcRecords[model]
 	if not rec or not rec.visuals then return end
 	for _, line in rec.bones do line:Destroy() end
@@ -677,13 +952,11 @@ local function destroyNpcRecord(model)
 	npcRecords[model] = nil
 end
 
--- 是否需要NPC可视化：必须NPC透视开 且 至少一个玩家功能开
 local function npcAnyFeatureOn()
 	return npcEnabled and (nameEnabled or healthEnabled or distEnabled
 		or boneEnabled or box2DEnabled or highlightEnabled or lineEnabled)
 end
 
--- 按当前各功能开关设置NPC已有实例的静态可见性
 local function applyNpcStaticStates(rec)
 	if rec.billboard then
 		rec.billboard.Enabled = nameEnabled or healthEnabled or distEnabled
@@ -820,7 +1093,6 @@ local function tryRegisterNpc(model, hum)
 	npcRecords[model] = { hum = hum, bones = {}, anchor = findNpcAnchor(model) }
 end
 
--- 单次可见性检查：需要显示且在范围内→创建；不需要或超范围→销毁
 local function npcVisibilityPass()
 	local cam = workspace.CurrentCamera
 	if not cam then return end
@@ -854,7 +1126,6 @@ local function npcVisibilityPass()
 	end
 end
 
--- 任何开关变化：更新NPC已有实例 + 立即创建/销毁范围内NPC
 refreshNpcAll = function()
 	for _, rec in pairs(npcRecords) do
 		if rec.visuals then
@@ -865,7 +1136,6 @@ refreshNpcAll = function()
 end
 applyNpcToggle = refreshNpcAll
 
--- 初始扫描：只找 Humanoid，分片执行
 task.spawn(function()
 	local list = workspace:GetDescendants()
 	for i = 1, #list do
@@ -882,7 +1152,6 @@ task.spawn(function()
 	end
 end)
 
--- 新增 Humanoid / 带Humanoid的Model 即登记
 conn(workspace.DescendantAdded:Connect(function(obj)
 	if obj:IsA("Humanoid") then
 		task.defer(function()
@@ -901,7 +1170,6 @@ conn(workspace.DescendantAdded:Connect(function(obj)
 	end
 end))
 
--- 定时补充：CurrentRooms 房间内容（实体按房间加载）
 task.spawn(function()
 	while screenGui.Parent do
 		task.wait(1)
@@ -921,7 +1189,6 @@ task.spawn(function()
 	end
 end)
 
--- 节流循环：玩家移动时按需创建/销毁
 local npcCheckAccum = 0
 conn(RunService.Heartbeat:Connect(function(dt)
 	npcCheckAccum += dt
@@ -930,7 +1197,7 @@ conn(RunService.Heartbeat:Connect(function(dt)
 	npcVisibilityPass()
 end))
 
--- ================= 统一渲染（玩家 + NPC） =================
+-- ================= 统一渲染 =================
 conn(RunService.RenderStepped:Connect(function()
 	local cam = workspace.CurrentCamera
 	if not cam then return end
@@ -967,7 +1234,6 @@ conn(RunService.RenderStepped:Connect(function()
 		end
 	end
 
-	-- NPC 动态渲染：复用玩家同一套函数，NPC透视关则全部跳过
 	for _, rec in pairs(npcRecords) do
 		if rec.visuals and rec.character.Parent then
 			if distEnabled and myHRP and rec.anchor then
@@ -1000,6 +1266,13 @@ local function onCharacterAdded(player: Player, character: Model)
 			tracked[player] = nil
 		end
 		createTag(character, player)
+		if not tracked[player] then
+			task.delay(1, function()
+				if not tracked[player] and character.Parent then
+					createTag(character, player)
+				end
+			end)
+		end
 	end)
 end
 
@@ -1018,7 +1291,6 @@ for _, player in Players:GetPlayers() do
 end
 conn(Players.PlayerAdded:Connect(onPlayerAdded))
 
--- 玩家离开时清理，防止条目残留
 conn(Players.PlayerRemoving:Connect(function(player)
 	local entry = tracked[player]
 	if entry then
@@ -1027,10 +1299,390 @@ conn(Players.PlayerRemoving:Connect(function(player)
 	end
 end))
 
--- 关闭UI时统一断开全部连接
+task.delay(3, function()
+	local n = 0
+	for _ in pairs(tracked) do n += 1 end
+	print("[筷子透视] 追踪玩家数:", n, "| 名字:", nameEnabled, "| 血条:", healthEnabled)
+end)
+
 conn(screenGui.Destroying:Connect(function()
 	for _, c in ipairs(connections) do
 		c:Disconnect()
 	end
 	table.clear(connections)
 end))
+-- ================= 通知弹窗 =================
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local LocalPlayer = Players.LocalPlayer
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "NotifyGui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local container = Instance.new("Frame")
+container.AnchorPoint = Vector2.new(1, 1)
+container.Position = UDim2.new(1, -12, 1, -75)   -- 右下角
+container.Size = UDim2.fromOffset(250, 300)
+container.BackgroundTransparency = 1
+container.Parent = screenGui
+
+local layout = Instance.new("UIListLayout")
+layout.Parent = container
+layout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+layout.Padding = UDim.new(0, 6)
+
+local function notify(title, message, duration, color)
+	title = title or "提示"
+	message = message or ""
+	duration = duration or 3
+	color = color or Color3.fromRGB(56, 189, 248)
+
+	local slot = Instance.new("Frame")
+	slot.Size = UDim2.fromOffset(250, 56)
+	slot.BackgroundTransparency = 1
+	slot.Parent = container
+
+	local frame = Instance.new("Frame")
+	frame.Size = UDim2.new(1, 0, 1, 0)
+	frame.Position = UDim2.new(1, 40, 0, 0)   -- 初始在屏幕右侧外
+	frame.BackgroundColor3 = Color3.fromRGB(22, 24, 31)
+	frame.BorderSizePixel = 0
+	frame.Parent = slot
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.new(0, 3, 1, -10)
+	bar.Position = UDim2.new(0, 5, 0, 5)
+	bar.BackgroundColor3 = color
+	bar.BorderSizePixel = 0
+	bar.Parent = frame
+	Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+	local titleLbl = Instance.new("TextLabel")
+	titleLbl.Size = UDim2.new(1, -24, 0, 18)
+	titleLbl.Position = UDim2.fromOffset(16, 9)
+	titleLbl.BackgroundTransparency = 1
+	titleLbl.Text = title
+	titleLbl.TextColor3 = Color3.fromRGB(240, 243, 250)
+	titleLbl.Font = Enum.Font.GothamBold
+	titleLbl.TextSize = 12
+	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+	titleLbl.Parent = frame
+
+	local msgLbl = Instance.new("TextLabel")
+	msgLbl.Size = UDim2.new(1, -24, 0, 24)
+	msgLbl.Position = UDim2.fromOffset(16, 28)
+	msgLbl.BackgroundTransparency = 1
+	msgLbl.Text = message
+	msgLbl.TextColor3 = Color3.fromRGB(165, 172, 188)
+	msgLbl.Font = Enum.Font.Gotham
+	msgLbl.TextSize = 10
+	msgLbl.TextXAlignment = Enum.TextXAlignment.Left
+	msgLbl.TextYAlignment = Enum.TextYAlignment.Top
+	msgLbl.TextWrapped = true
+	msgLbl.Parent = frame
+
+	-- 从右滑入
+	TweenService:Create(frame, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Position = UDim2.new(0, 0, 0, 0)}):Play()
+
+	-- 到时间滑走 + 淡出
+	task.delay(duration, function()
+		TweenService:Create(frame, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Position = UDim2.new(1, 40, 0, 0)}):Play()
+		TweenService:Create(frame, TweenInfo.new(0.22), {BackgroundTransparency = 1}):Play()
+		TweenService:Create(bar, TweenInfo.new(0.22), {BackgroundTransparency = 1}):Play()
+		TweenService:Create(titleLbl, TweenInfo.new(0.22), {TextTransparency = 1}):Play()
+		TweenService:Create(msgLbl, TweenInfo.new(0.22), {TextTransparency = 1}):Play()
+		task.wait(0.25)
+		slot:Destroy()
+	end)
+end
+
+-- ============ 演示：执行后 1 秒弹出 ============
+task.delay(0.5, function()
+	notify("筷子透视", "弹窗加载成功", 3, Color3.fromRGB(52, 211, 153))
+end)
+-- ================= 通知弹窗 =================
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local LocalPlayer = Players.LocalPlayer
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "NotifyGui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local container = Instance.new("Frame")
+container.AnchorPoint = Vector2.new(1, 1)
+container.Position = UDim2.new(1, -12, 1, -180)   -- 右下角
+container.Size = UDim2.fromOffset(250, 300)
+container.BackgroundTransparency = 1
+container.Parent = screenGui
+
+local layout = Instance.new("UIListLayout")
+layout.Parent = container
+layout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+layout.Padding = UDim.new(0, 6)
+
+local function notify(title, message, duration, color)
+	title = title or "提示"
+	message = message or ""
+	duration = duration or 3
+	color = color or Color3.fromRGB(56, 189, 248)
+
+	local slot = Instance.new("Frame")
+	slot.Size = UDim2.fromOffset(250, 56)
+	slot.BackgroundTransparency = 1
+	slot.Parent = container
+
+	local frame = Instance.new("Frame")
+	frame.Size = UDim2.new(1, 0, 1, 0)
+	frame.Position = UDim2.new(1, 40, 0, 0)   -- 初始在屏幕右侧外
+	frame.BackgroundColor3 = Color3.fromRGB(22, 24, 31)
+	frame.BorderSizePixel = 0
+	frame.Parent = slot
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.new(0, 3, 1, -10)
+	bar.Position = UDim2.new(0, 5, 0, 5)
+	bar.BackgroundColor3 = color
+	bar.BorderSizePixel = 0
+	bar.Parent = frame
+	Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+	local titleLbl = Instance.new("TextLabel")
+	titleLbl.Size = UDim2.new(1, -24, 0, 18)
+	titleLbl.Position = UDim2.fromOffset(16, 9)
+	titleLbl.BackgroundTransparency = 1
+	titleLbl.Text = title
+	titleLbl.TextColor3 = Color3.fromRGB(240, 243, 250)
+	titleLbl.Font = Enum.Font.GothamBold
+	titleLbl.TextSize = 12
+	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+	titleLbl.Parent = frame
+
+	local msgLbl = Instance.new("TextLabel")
+	msgLbl.Size = UDim2.new(1, -24, 0, 24)
+	msgLbl.Position = UDim2.fromOffset(16, 28)
+	msgLbl.BackgroundTransparency = 1
+	msgLbl.Text = message
+	msgLbl.TextColor3 = Color3.fromRGB(165, 172, 188)
+	msgLbl.Font = Enum.Font.Gotham
+	msgLbl.TextSize = 10
+	msgLbl.TextXAlignment = Enum.TextXAlignment.Left
+	msgLbl.TextYAlignment = Enum.TextYAlignment.Top
+	msgLbl.TextWrapped = true
+	msgLbl.Parent = frame
+
+	-- 从右滑入
+	TweenService:Create(frame, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Position = UDim2.new(0, 0, 0, 0)}):Play()
+
+	-- 到时间滑走 + 淡出
+	task.delay(duration, function()
+		TweenService:Create(frame, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Position = UDim2.new(1, 40, 0, 0)}):Play()
+		TweenService:Create(frame, TweenInfo.new(0.22), {BackgroundTransparency = 1}):Play()
+		TweenService:Create(bar, TweenInfo.new(0.22), {BackgroundTransparency = 1}):Play()
+		TweenService:Create(titleLbl, TweenInfo.new(0.22), {TextTransparency = 1}):Play()
+		TweenService:Create(msgLbl, TweenInfo.new(0.22), {TextTransparency = 1}):Play()
+		task.wait(0.25)
+		slot:Destroy()
+	end)
+end
+
+task.delay(1, function()
+	notify("OCTD分区已上传至服务器请加频道获取", "开挂就要坐牢哪有小孩天天哭哪有努力天天输明天的太阳照样升起生活还是要继续加油努力干我们的生活会不一般", 3, Color3.fromRGB(52, 211, 153))
+end)
+-- ================= 通知弹窗 =================
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local LocalPlayer = Players.LocalPlayer
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "NotifyGui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local container = Instance.new("Frame")
+container.AnchorPoint = Vector2.new(1, 1)
+container.Position = UDim2.new(1, -12, 1, -128)   -- 右下角
+container.Size = UDim2.fromOffset(250, 300)
+container.BackgroundTransparency = 1
+container.Parent = screenGui
+
+local layout = Instance.new("UIListLayout")
+layout.Parent = container
+layout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+layout.Padding = UDim.new(0, 6)
+
+local function notify(title, message, duration, color)
+	title = title or "提示"
+	message = message or ""
+	duration = duration or 3
+	color = color or Color3.fromRGB(56, 189, 248)
+
+	local slot = Instance.new("Frame")
+	slot.Size = UDim2.fromOffset(250, 56)
+	slot.BackgroundTransparency = 1
+	slot.Parent = container
+
+	local frame = Instance.new("Frame")
+	frame.Size = UDim2.new(1, 0, 1, 0)
+	frame.Position = UDim2.new(1, 40, 0, 0)   -- 初始在屏幕右侧外
+	frame.BackgroundColor3 = Color3.fromRGB(22, 24, 31)
+	frame.BorderSizePixel = 0
+	frame.Parent = slot
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.new(0, 3, 1, -10)
+	bar.Position = UDim2.new(0, 5, 0, 5)
+	bar.BackgroundColor3 = color
+	bar.BorderSizePixel = 0
+	bar.Parent = frame
+	Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+	local titleLbl = Instance.new("TextLabel")
+	titleLbl.Size = UDim2.new(1, -24, 0, 18)
+	titleLbl.Position = UDim2.fromOffset(16, 9)
+	titleLbl.BackgroundTransparency = 1
+	titleLbl.Text = title
+	titleLbl.TextColor3 = Color3.fromRGB(240, 243, 250)
+	titleLbl.Font = Enum.Font.GothamBold
+	titleLbl.TextSize = 12
+	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+	titleLbl.Parent = frame
+
+	local msgLbl = Instance.new("TextLabel")
+	msgLbl.Size = UDim2.new(1, -24, 0, 24)
+	msgLbl.Position = UDim2.fromOffset(16, 28)
+	msgLbl.BackgroundTransparency = 1
+	msgLbl.Text = message
+	msgLbl.TextColor3 = Color3.fromRGB(165, 172, 188)
+	msgLbl.Font = Enum.Font.Gotham
+	msgLbl.TextSize = 10
+	msgLbl.TextXAlignment = Enum.TextXAlignment.Left
+	msgLbl.TextYAlignment = Enum.TextYAlignment.Top
+	msgLbl.TextWrapped = true
+	msgLbl.Parent = frame
+
+	-- 从右滑入
+	TweenService:Create(frame, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Position = UDim2.new(0, 0, 0, 0)}):Play()
+
+	-- 到时间滑走 + 淡出
+	task.delay(duration, function()
+		TweenService:Create(frame, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Position = UDim2.new(1, 40, 0, 0)}):Play()
+		TweenService:Create(frame, TweenInfo.new(0.22), {BackgroundTransparency = 1}):Play()
+		TweenService:Create(bar, TweenInfo.new(0.22), {BackgroundTransparency = 1}):Play()
+		TweenService:Create(titleLbl, TweenInfo.new(0.22), {TextTransparency = 1}):Play()
+		TweenService:Create(msgLbl, TweenInfo.new(0.22), {TextTransparency = 1}):Play()
+		task.wait(0.25)
+		slot:Destroy()
+	end)
+end
+
+-- ============ 演示：执行后 0.5 秒弹出 ============
+task.delay(0.7, function()
+	notify("筷子透视", "功能加载成功", 3, Color3.fromRGB(52, 211, 153))
+end)
+-- ================= 通知弹窗 =================
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local LocalPlayer = Players.LocalPlayer
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "NotifyGui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local container = Instance.new("Frame")
+container.AnchorPoint = Vector2.new(1, 1)
+container.Position = UDim2.new(1, -12, 1, -232)   -- 右下角
+container.Size = UDim2.fromOffset(250, 300)
+container.BackgroundTransparency = 1
+container.Parent = screenGui
+
+local layout = Instance.new("UIListLayout")
+layout.Parent = container
+layout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
+layout.Padding = UDim.new(0, 6)
+
+local function notify(title, message, duration, color)
+	title = title or "提示"
+	message = message or ""
+	duration = duration or 3
+	color = color or Color3.fromRGB(56, 189, 248)
+
+	local slot = Instance.new("Frame")
+	slot.Size = UDim2.fromOffset(250, 56)
+	slot.BackgroundTransparency = 1
+	slot.Parent = container
+
+	local frame = Instance.new("Frame")
+	frame.Size = UDim2.new(1, 0, 1, 0)
+	frame.Position = UDim2.new(1, 40, 0, 0)   -- 初始在屏幕右侧外
+	frame.BackgroundColor3 = Color3.fromRGB(22, 24, 31)
+	frame.BorderSizePixel = 0
+	frame.Parent = slot
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.new(0, 3, 1, -10)
+	bar.Position = UDim2.new(0, 5, 0, 5)
+	bar.BackgroundColor3 = color
+	bar.BorderSizePixel = 0
+	bar.Parent = frame
+	Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+	local titleLbl = Instance.new("TextLabel")
+	titleLbl.Size = UDim2.new(1, -24, 0, 18)
+	titleLbl.Position = UDim2.fromOffset(16, 9)
+	titleLbl.BackgroundTransparency = 1
+	titleLbl.Text = title
+	titleLbl.TextColor3 = Color3.fromRGB(240, 243, 250)
+	titleLbl.Font = Enum.Font.GothamBold
+	titleLbl.TextSize = 12
+	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+	titleLbl.Parent = frame
+
+	local msgLbl = Instance.new("TextLabel")
+	msgLbl.Size = UDim2.new(1, -24, 0, 24)
+	msgLbl.Position = UDim2.fromOffset(16, 28)
+	msgLbl.BackgroundTransparency = 1
+	msgLbl.Text = message
+	msgLbl.TextColor3 = Color3.fromRGB(165, 172, 188)
+	msgLbl.Font = Enum.Font.Gotham
+	msgLbl.TextSize = 10
+	msgLbl.TextXAlignment = Enum.TextXAlignment.Left
+	msgLbl.TextYAlignment = Enum.TextYAlignment.Top
+	msgLbl.TextWrapped = true
+	msgLbl.Parent = frame
+
+	-- 从右滑入
+	TweenService:Create(frame, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {Position = UDim2.new(0, 0, 0, 0)}):Play()
+
+	-- 到时间滑走 + 淡出
+	task.delay(duration, function()
+		TweenService:Create(frame, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Position = UDim2.new(1, 40, 0, 0)}):Play()
+		TweenService:Create(frame, TweenInfo.new(0.22), {BackgroundTransparency = 1}):Play()
+		TweenService:Create(bar, TweenInfo.new(0.22), {BackgroundTransparency = 1}):Play()
+		TweenService:Create(titleLbl, TweenInfo.new(0.22), {TextTransparency = 1}):Play()
+		TweenService:Create(msgLbl, TweenInfo.new(0.22), {TextTransparency = 1}):Play()
+		task.wait(0.25)
+		slot:Destroy()
+	end)
+end
+
+-- ============ 演示：执行后 3秒弹出 ============
+task.delay(3, function()
+	notify("筷子透视", "全部加载成功共三秒", 3, Color3.fromRGB(52, 211, 153))
+end)
