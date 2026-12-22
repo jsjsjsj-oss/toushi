@@ -60,54 +60,48 @@ local function conn(c)
 	return c
 end
 
--- ============ 音效 ============
+-- ============ UI 音效（本地播放）============
 local function playSound(id, volume, speed)
 	local s = Instance.new("Sound")
+	s.Name = "ESP_UI_SFX"
 	s.SoundId = id
 	s.Volume = volume or 0.6
 	s.PlaybackSpeed = speed or 1
 	s.Parent = SoundService
-	s:Play()
-	task.delay(1.5, function()
+	SoundService:PlayLocalSound(s)
+	s.Ended:Connect(function()
+		if s.Parent then s:Destroy() end
+	end)
+	task.delay(3, function()
 		if s.Parent then s:Destroy() end
 	end)
 end
 
 local function playToggleSound()
-	playSound("rbxasset://sounds/electronicpingshort.wav", 0.55, 1.05)
+	playSound("rbxasset://sounds/electronicpingshort.wav", 1.65, 1.08)
 end
 
--- 显示/隐藏面板：轻快“嗖”
 local function playPanelToggleSound(showing)
-	playSound("rbxasset://sounds/swoosh.wav", 0.55, showing and 1.4 or 0.85)
+	playSound("rbxasset://sounds/swoosh.wav", 1.55, showing and 1.25 or 0.9)
 end
 
--- 最小化：上扬 / 展开下降，两个方向两个音
 local function playMinimizeSound(minimizing)
-	playSound("rbxasset://sounds/electronicpingshort.wav", 0.5, minimizing and 1.35 or 0.9)
+	playSound("rbxasset://sounds/electronicpingshort.wav", 1.5, minimizing and 1.3 or 0.92)
 end
 
--- 关闭专属音效：下滑“嗖——” + 低音“咚”
-local function playCloseSound()
-	local swoosh = Instance.new("Sound")
-	swoosh.SoundId = "rbxasset://sounds/swoosh.wav"
-	swoosh.Volume = 0.8
-	swoosh.PlaybackSpeed = 1
-	swoosh.Parent = SoundService
-	swoosh:Play()
-	TweenService:Create(swoosh, TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {PlaybackSpeed = 0.5}):Play()
-
-	task.delay(0.13, function()
-		local thud = Instance.new("Sound")
-		thud.SoundId = "rbxasset://sounds/hit.wav"
-		thud.Volume = 0.5
-		thud.PlaybackSpeed = 0.55
-		thud.Parent = SoundService
-		thud:Play()
-		task.delay(0.8, function() if thud.Parent then thud:Destroy() end end)
+local function playStartupSound()
+	-- 执行成功/弹窗出现时使用更清晰的双段提示音
+	playSound("rbxasset://sounds/electronicpingshort.wav", 1.8, 1.18)
+	task.delay(0.10, function()
+		playSound("rbxasset://sounds/electronicpingshort.wav", 1.45, 1.42)
 	end)
+end
 
-	task.delay(1.2, function() if swoosh.Parent then swoosh:Destroy() end end)
+local function playCloseSound()
+	playSound("rbxasset://sounds/swoosh.wav", 1.7, 0.82)
+	task.delay(0.12, function()
+		playSound("rbxasset://sounds/hit.wav", 1.45, 0.72)
+	end)
 end
 
 -- 关闭前：把所有功能全部关掉并清干净
@@ -153,14 +147,14 @@ notifyList.Padding = UDim.new(0, 4)
 
 local function showNotify(text: string, color: Color3?)
 	local slot = Instance.new("Frame")
-	slot.Size = UDim2.fromOffset(110, 20)
+	slot.Size = UDim2.fromOffset(150, 26)
 	slot.BackgroundTransparency = 1
 	slot.Parent = notifyContainer
 
 	local notifyGui = Instance.new("Frame")
 	notifyGui.Size = UDim2.new(1, 0, 1, 0)
-	notifyGui.Position = UDim2.new(0, -130, 0, 0)
-	notifyGui.BackgroundColor3 = Color3.fromRGB(16, 18, 26)
+	notifyGui.Position = UDim2.new(0, -170, 0, 0)
+	notifyGui.BackgroundColor3 = Color3.fromRGB(12, 20, 38)
 	notifyGui.BackgroundTransparency = 0.15
 	notifyGui.BorderSizePixel = 0
 	notifyGui.Parent = slot
@@ -171,7 +165,7 @@ local function showNotify(text: string, color: Color3?)
 	nStroke.Transparency = 0.55
 
 	local bar = Instance.new("Frame")
-	bar.Size = UDim2.fromOffset(3, 20)
+	bar.Size = UDim2.fromOffset(4, 26)
 	bar.BackgroundColor3 = color or Color3.fromRGB(0, 170, 255)
 	bar.BorderSizePixel = 0
 	bar.Parent = notifyGui
@@ -184,7 +178,7 @@ local function showNotify(text: string, color: Color3?)
 	label.Text = text
 	label.TextColor3 = Color3.fromRGB(235, 238, 248)
 	label.Font = Enum.Font.GothamMedium
-	label.TextSize = 9
+	label.TextSize = 11
 	label.TextXAlignment = Enum.TextXAlignment.Left
 	label.Parent = notifyGui
 
@@ -195,7 +189,7 @@ local function showNotify(text: string, color: Color3?)
 		TweenService:Create(label, TweenInfo.new(0.2), {TextTransparency = 1}):Play()
 		TweenService:Create(bar, TweenInfo.new(0.2), {BackgroundTransparency = 1}):Play()
 		TweenService:Create(nStroke, TweenInfo.new(0.2), {Transparency = 1}):Play()
-		TweenService:Create(notifyGui, TweenInfo.new(0.2), {Position = UDim2.new(0, -130, 0, 0)}):Play()
+		TweenService:Create(notifyGui, TweenInfo.new(0.2), {Position = UDim2.new(0, -170, 0, 0)}):Play()
 		task.wait(0.2)
 		slot:Destroy()
 	end)
@@ -218,35 +212,35 @@ oStroke.Color = Color3.new(1, 1, 1)
 oStroke.Thickness = 2
 
 -- ============ 主面板 ============
-local PANEL_W = 176
-local HEADER_H = 38
-local ROW_H = 26
+local PANEL_W = 218
+local HEADER_H = 46
+local ROW_H = 32
 local ROWS = 8
-local PANEL_H = HEADER_H + ROWS * ROW_H + 22
+local PANEL_H = HEADER_H + ROWS * ROW_H + 30
 
 local uiFrame = Instance.new("Frame")
 uiFrame.Name = "Panel"
 uiFrame.Size = UDim2.fromOffset(PANEL_W, PANEL_H)
 uiFrame.Position = UDim2.new(1, -PANEL_W - 10, 0, 14)
-uiFrame.BackgroundColor3 = Color3.fromRGB(15, 17, 25)
-uiFrame.BackgroundTransparency = 0.5
+uiFrame.BackgroundColor3 = Color3.fromRGB(7, 9, 20)
+uiFrame.BackgroundTransparency = 0.12
 uiFrame.BorderSizePixel = 0
 uiFrame.Active = true
 uiFrame.Parent = screenGui
-Instance.new("UICorner", uiFrame).CornerRadius = UDim.new(0, 14)
+Instance.new("UICorner", uiFrame).CornerRadius = UDim.new(0, 18)
 
 local panelGrad = Instance.new("UIGradient", uiFrame)
 panelGrad.Color = ColorSequence.new({
-	ColorSequenceKeypoint.new(0, Color3.fromRGB(36, 42, 62)),
-	ColorSequenceKeypoint.new(0.6, Color3.fromRGB(20, 23, 36)),
-	ColorSequenceKeypoint.new(1, Color3.fromRGB(10, 12, 20)),
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(27, 24, 57)),
+	ColorSequenceKeypoint.new(0.6, Color3.fromRGB(12, 14, 32)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(5, 7, 17)),
 })
 panelGrad.Rotation = 105
 
 local panelStroke = Instance.new("UIStroke", uiFrame)
-panelStroke.Color = Color3.fromRGB(110, 150, 235)
-panelStroke.Thickness = 1
-panelStroke.Transparency = 0.5
+panelStroke.Color = Color3.fromRGB(116, 91, 255)
+panelStroke.Thickness = 1.7
+panelStroke.Transparency = 0.08
 
 local uiScale = Instance.new("UIScale", uiFrame)
 uiScale.Scale = 0.95
@@ -262,38 +256,38 @@ titleBar.Active = true
 titleBar.Parent = uiFrame
 
 local accent = Instance.new("Frame")
-accent.Size = UDim2.fromOffset(3, 16)
-accent.Position = UDim2.fromOffset(10, 11)
-accent.BackgroundColor3 = Color3.fromRGB(56, 189, 248)
+accent.Size = UDim2.fromOffset(4, 19)
+accent.Position = UDim2.fromOffset(12, 14)
+accent.BackgroundColor3 = Color3.fromRGB(155, 104, 255)
 accent.BorderSizePixel = 0
 accent.Parent = titleBar
 Instance.new("UICorner", accent).CornerRadius = UDim.new(1, 0)
 local accGrad = Instance.new("UIGradient", accent)
 accGrad.Color = ColorSequence.new({
-	ColorSequenceKeypoint.new(0, Color3.fromRGB(96, 165, 250)),
-	ColorSequenceKeypoint.new(1, Color3.fromRGB(45, 212, 191)),
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(155, 104, 255)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(52, 210, 255)),
 })
 accGrad.Rotation = 90
 
 local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -76, 1, 0)
-title.Position = UDim2.fromOffset(20, 0)
+title.Size = UDim2.new(1, -82, 1, 0)
+title.Position = UDim2.fromOffset(24, 1)
 title.BackgroundTransparency = 1
-title.Text = "筷子透视"
+title.Text = "♡ FSWGGG  |  筷子透视"
 title.TextColor3 = Color3.fromRGB(240, 243, 252)
 title.Font = Enum.Font.GothamBold
-title.TextSize = 13
+title.TextSize = 14
 title.TextXAlignment = Enum.TextXAlignment.Left
 title.Parent = titleBar
 
 local subtitle = Instance.new("TextLabel")
-subtitle.Size = UDim2.new(1, -76, 0, 10)
-subtitle.Position = UDim2.fromOffset(20, 21)
+subtitle.Size = UDim2.new(1, -82, 0, 11)
+subtitle.Position = UDim2.fromOffset(24, 27)
 subtitle.BackgroundTransparency = 1
-subtitle.Text = "玩家/NPC ESP"
-subtitle.TextColor3 = Color3.fromRGB(110, 125, 155)
+subtitle.Text = "筷 子  少 羽 E S P"
+subtitle.TextColor3 = Color3.fromRGB(127, 151, 205)
 subtitle.Font = Enum.Font.Gotham
-subtitle.TextSize = 7
+subtitle.TextSize = 8
 subtitle.TextXAlignment = Enum.TextXAlignment.Left
 subtitle.Parent = titleBar
 
@@ -318,7 +312,7 @@ local function makeHeaderBtn(text, offset, normalBg, hoverBg, normalTxt, hoverTx
 	return b
 end
 
-local minBtn = makeHeaderBtn("–", -48, Color3.fromRGB(38, 44, 60), Color3.fromRGB(66, 76, 100),
+local minBtn = makeHeaderBtn("–", -48, Color3.fromRGB(25, 25, 60), Color3.fromRGB(66, 76, 100),
 	Color3.fromRGB(180, 190, 210), Color3.fromRGB(255, 255, 255))
 local closeBtn = makeHeaderBtn("×", -26, Color3.fromRGB(56, 30, 38), Color3.fromRGB(128, 42, 58),
 	Color3.fromRGB(238, 128, 144), Color3.fromRGB(255, 255, 255))
@@ -326,7 +320,7 @@ local closeBtn = makeHeaderBtn("×", -26, Color3.fromRGB(56, 30, 38), Color3.fro
 local divider = Instance.new("Frame")
 divider.Size = UDim2.new(1, -20, 0, 1)
 divider.Position = UDim2.new(0, 10, 0, HEADER_H)
-divider.BackgroundColor3 = Color3.fromRGB(56, 189, 248)
+divider.BackgroundColor3 = Color3.fromRGB(142, 105, 255)
 divider.BackgroundTransparency = 0.6
 divider.BorderSizePixel = 0
 divider.Parent = uiFrame
@@ -351,7 +345,7 @@ local function createToggleBtn(text, row, default, callback)
 	rowBtn.Size = UDim2.new(1, -16, 0, 24)
 	rowBtn.Position = UDim2.new(0, 8, 0, row * ROW_H)
 	rowBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	rowBtn.BackgroundTransparency = 0.94
+	rowBtn.BackgroundTransparency = 0.91
 	rowBtn.BorderSizePixel = 0
 	rowBtn.Text = ""
 	rowBtn.AutoButtonColor = false
@@ -373,13 +367,13 @@ local function createToggleBtn(text, row, default, callback)
 	nameLbl.Text = text
 	nameLbl.TextColor3 = Color3.fromRGB(200, 208, 224)
 	nameLbl.Font = Enum.Font.GothamMedium
-	nameLbl.TextSize = 11
+	nameLbl.TextSize = 12
 	nameLbl.TextXAlignment = Enum.TextXAlignment.Left
 	nameLbl.Parent = rowBtn
 
 	local track = Instance.new("Frame")
-	track.Size = UDim2.fromOffset(32, 16)
-	track.Position = UDim2.new(1, -40, 0.5, -8)
+	track.Size = UDim2.fromOffset(36, 18)
+	track.Position = UDim2.new(1, -46, 0.5, -9)
 	track.BackgroundColor3 = Color3.fromRGB(56, 62, 82)
 	track.BorderSizePixel = 0
 	track.Parent = rowBtn
@@ -390,7 +384,7 @@ local function createToggleBtn(text, row, default, callback)
 	trackStroke.Transparency = 0.5
 
 	local knob = Instance.new("Frame")
-	knob.Size = UDim2.fromOffset(12, 12)
+	knob.Size = UDim2.fromOffset(14, 14)
 	knob.Position = UDim2.fromOffset(2, 2)
 	knob.BackgroundColor3 = Color3.fromRGB(190, 196, 214)
 	knob.BorderSizePixel = 0
@@ -402,14 +396,14 @@ local function createToggleBtn(text, row, default, callback)
 	knobStroke.Transparency = 0.65
 
 	local state = default
-	local ON = Color3.fromRGB(52, 211, 153)
-	local OFF_TRACK = Color3.fromRGB(56, 62, 82)
-	local ON_TRACK = Color3.fromRGB(21, 68, 50)
+	local ON = Color3.fromRGB(75, 205, 255)
+	local OFF_TRACK = Color3.fromRGB(35, 35, 62)
+	local ON_TRACK = Color3.fromRGB(57, 40, 115)
 
 	local function applyState(animate)
 		local ti = animate and TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out) or TweenInfo.new(0)
 		TweenService:Create(knob, ti, {
-			Position = state and UDim2.fromOffset(18, 2) or UDim2.fromOffset(2, 2),
+			Position = state and UDim2.fromOffset(20, 2) or UDim2.fromOffset(2, 2),
 			BackgroundColor3 = state and Color3.fromRGB(240, 255, 248) or Color3.fromRGB(190, 196, 214),
 		}):Play()
 		TweenService:Create(track, ti, {BackgroundColor3 = state and ON_TRACK or OFF_TRACK}):Play()
@@ -419,8 +413,8 @@ local function createToggleBtn(text, row, default, callback)
 			TextColor3 = state and Color3.fromRGB(236, 245, 240) or Color3.fromRGB(200, 208, 224),
 		}):Play()
 		TweenService:Create(rowBtn, ti, {
-			BackgroundColor3 = state and Color3.fromRGB(40, 92, 74) or Color3.fromRGB(255, 255, 255),
-			BackgroundTransparency = state and 0.9 or 0.94,
+			BackgroundColor3 = state and Color3.fromRGB(48, 38, 103) or Color3.fromRGB(255, 255, 255),
+			BackgroundTransparency = state and 0.78 or 0.91,
 		}):Play()
 	end
 
@@ -442,7 +436,7 @@ local function createToggleBtn(text, row, default, callback)
 		TweenService:Create(rowBtn, TweenInfo.new(0.12), {BackgroundTransparency = 0.88}):Play()
 	end)
 	rowBtn.MouseLeave:Connect(function()
-		TweenService:Create(rowBtn, TweenInfo.new(0.12), {BackgroundTransparency = state and 0.9 or 0.94}):Play()
+		TweenService:Create(rowBtn, TweenInfo.new(0.12), {BackgroundTransparency = state and 0.78 or 0.91}):Play()
 	end)
 
 	applyState(false)
@@ -459,46 +453,50 @@ createToggleBtn("距离显示", 6, distEnabled,       function(s) distEnabled = 
 createToggleBtn("NPC 透视",  7, npcEnabled,       function(s) npcEnabled = s applyNpcToggle() end)
 
 local footer = Instance.new("TextLabel")
-footer.Size = UDim2.new(1, -16, 0, 12)
-footer.Position = UDim2.new(0, 8, 1, -17)
+footer.Size = UDim2.new(1, -20, 0, 14)
+footer.Position = UDim2.new(0, 10, 1, -20)
 footer.BackgroundTransparency = 1
 footer.Text = ""
 footer.TextColor3 = Color3.fromRGB(120, 132, 155)
 footer.Font = Enum.Font.Gotham
-footer.TextSize = 9
+footer.TextSize = 10
 footer.TextXAlignment = Enum.TextXAlignment.Left
 footer.Parent = uiFrame
 
 updateFooter = function()
 	local n = 0
-	for _, v in ipairs({boneEnabled, box2DEnabled, nameEnabled, highlightEnabled,
-		healthEnabled, lineEnabled, distEnabled, npcEnabled}) do
-		if v then n += 1 end
-	end
+	if boneEnabled then n += 1 end
+	if box2DEnabled then n += 1 end
+	if nameEnabled then n += 1 end
+	if highlightEnabled then n += 1 end
+	if healthEnabled then n += 1 end
+	if lineEnabled then n += 1 end
+	if distEnabled then n += 1 end
+	if npcEnabled then n += 1 end
 	footer.Text = ("已开启 %d / 8"):format(n)
 end
 updateFooter()
 
 -- 悬浮按钮
 local toggleUiBtn = Instance.new("TextButton")
-toggleUiBtn.Size = UDim2.fromOffset(42, 42)
+toggleUiBtn.Size = UDim2.fromOffset(48, 48)
 toggleUiBtn.Position = UDim2.new(1, -54, 0, PANEL_H + 30)
 toggleUiBtn.BackgroundColor3 = Color3.fromRGB(20, 24, 36)
-toggleUiBtn.Text = "开/关"
-toggleUiBtn.TextColor3 = Color3.fromRGB(125, 211, 252)
+toggleUiBtn.Text = "ESP"
+toggleUiBtn.TextColor3 = Color3.fromRGB(174, 154, 255)
 toggleUiBtn.Font = Enum.Font.GothamBold
-toggleUiBtn.TextSize = 18
+toggleUiBtn.TextSize = 14
 toggleUiBtn.AutoButtonColor = false
 toggleUiBtn.Parent = screenGui
 Instance.new("UICorner", toggleUiBtn).CornerRadius = UDim.new(1, 0)
 local tgStroke = Instance.new("UIStroke", toggleUiBtn)
-tgStroke.Color = Color3.fromRGB(56, 189, 248)
+tgStroke.Color = Color3.fromRGB(142, 105, 255)
 tgStroke.Thickness = 1.5
 tgStroke.Transparency = 0.35
 local tgGrad = Instance.new("UIGradient", toggleUiBtn)
 tgGrad.Color = ColorSequence.new({
-	ColorSequenceKeypoint.new(0, Color3.fromRGB(40, 48, 70)),
-	ColorSequenceKeypoint.new(1, Color3.fromRGB(16, 19, 30)),
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(45, 34, 86)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(8, 10, 22)),
 })
 tgGrad.Rotation = 90
 local tgScale = Instance.new("UIScale", toggleUiBtn)
@@ -514,7 +512,7 @@ toggleUiBtn.MouseButton1Click:Connect(function()
 	uiFrame.Visible = not uiFrame.Visible
 	playPanelToggleSound(uiFrame.Visible)
 	if uiFrame.Visible then
-		uiFrame.BackgroundTransparency = 0.5
+		uiFrame.BackgroundTransparency = 0.12
 		TweenService:Create(uiFrame, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {BackgroundTransparency = 0.04}):Play()
 	end
 end)
@@ -729,6 +727,7 @@ local function createTag(character: Model, player: Player)
 
 	local entry = {
 		character = character,
+		head = head,
 		billboard = billboard,
 		nameLabel = nameLabel,
 		infoLabel = infoLabel,
@@ -768,7 +767,12 @@ local function ensureBones(entry)
 end
 
 local function updatePointer(entry)
-	local head = entry.character:FindFirstChild("Head")
+	local head = entry.head or entry.anchor
+	if not head or not head.Parent then
+		head = entry.character:FindFirstChild("Head")
+			or entry.character:FindFirstChild("HumanoidRootPart")
+		entry.head = head
+	end
 	if not head or not entry.pointer then return end
 
 	local pos, onScreen = Camera:WorldToViewportPoint(head.Position)
@@ -790,6 +794,39 @@ local function updatePointer(entry)
 	entry.pointer.Position = UDim2.fromOffset((tip.X + target.X) / 2, (tip.Y + target.Y) / 2)
 	entry.pointer.Size = UDim2.fromOffset(len, LINE_THICKNESS)
 	entry.pointer.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+end
+
+local function getCachedBoneParts(entry)
+	local char = entry.character
+	local cached = entry.boneParts
+	local refresh = not cached or #cached ~= #BONE_LINKS
+
+	if not refresh then
+		for i = 1, #BONE_LINKS do
+			local pair = cached[i]
+			local link = BONE_LINKS[i]
+			if not pair
+				or (pair[1] and pair[1].Parent ~= char)
+				or (pair[2] and pair[2].Parent ~= char)
+				or (not pair[1] and char:FindFirstChild(link[1]))
+				or (not pair[2] and char:FindFirstChild(link[2])) then
+				refresh = true
+				break
+			end
+		end
+	end
+
+	if refresh then
+		cached = table.create(#BONE_LINKS)
+		for i, link in ipairs(BONE_LINKS) do
+			cached[i] = {
+				char:FindFirstChild(link[1]),
+				char:FindFirstChild(link[2]),
+			}
+		end
+		entry.boneParts = cached
+	end
+	return cached
 end
 
 local function updateBones(entry)
@@ -816,10 +853,11 @@ local function updateBones(entry)
 		return
 	end
 
+	local cachedParts = getCachedBoneParts(entry)
 	for i, line in entry.bones do
-		local link = BONE_LINKS[i]
-		local a = char:FindFirstChild(link[1])
-		local b = char:FindFirstChild(link[2])
+		local pair = cachedParts[i]
+		local a = pair and pair[1]
+		local b = pair and pair[2]
 		if a and b then
 			local pa, onA = Camera:WorldToViewportPoint(a.Position)
 			local pb, onB = Camera:WorldToViewportPoint(b.Position)
@@ -1062,6 +1100,7 @@ local function createNpcVisuals(model, rec, anchor)
 
 	rec.character = model
 	rec.anchor = anchor
+	rec.head = model:FindFirstChild("Head") or anchor
 	rec.billboard = billboard
 	rec.nameLabel = nameLabel
 	rec.infoLabel = infoLabel
@@ -1099,6 +1138,7 @@ local function npcVisibilityPass()
 	local camPos = cam.CFrame.Position
 	local createSq = NPC_CREATE_DIST * NPC_CREATE_DIST
 	local removeSq = NPC_REMOVE_DIST * NPC_REMOVE_DIST
+	local anyFeatureOn = npcAnyFeatureOn()
 
 	for model, rec in pairs(npcRecords) do
 		local hum = rec.hum
@@ -1115,10 +1155,10 @@ local function npcVisibilityPass()
 				local d = anchor.Position - camPos
 				local distSq = d.X * d.X + d.Y * d.Y + d.Z * d.Z
 				if rec.visuals then
-					if not npcAnyFeatureOn() or distSq > removeSq then
+					if not anyFeatureOn or distSq > removeSq then
 						destroyNpcVisuals(model)
 					end
-				elseif npcAnyFeatureOn() and distSq <= createSq then
+				elseif anyFeatureOn and distSq <= createSq then
 					createNpcVisuals(model, rec, anchor)
 				end
 			end
@@ -1199,6 +1239,10 @@ end))
 
 -- ================= 统一渲染 =================
 conn(RunService.RenderStepped:Connect(function()
+	if not (distEnabled or boneEnabled or lineEnabled or box2DEnabled) then
+		return
+	end
+
 	local cam = workspace.CurrentCamera
 	if not cam then return end
 	Camera = cam
@@ -1336,10 +1380,11 @@ layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
 layout.Padding = UDim.new(0, 6)
 
 local function notify(title, message, duration, color)
+	playStartupSound()
 	title = title or "提示"
 	message = message or ""
 	duration = duration or 3
-	color = color or Color3.fromRGB(56, 189, 248)
+	color = color or Color3.fromRGB(142, 105, 255)
 
 	local slot = Instance.new("Frame")
 	slot.Size = UDim2.fromOffset(250, 56)
@@ -1349,10 +1394,14 @@ local function notify(title, message, duration, color)
 	local frame = Instance.new("Frame")
 	frame.Size = UDim2.new(1, 0, 1, 0)
 	frame.Position = UDim2.new(1, 40, 0, 0)   -- 初始在屏幕右侧外
-	frame.BackgroundColor3 = Color3.fromRGB(22, 24, 31)
+	frame.BackgroundColor3 = Color3.fromRGB(9, 11, 25)
 	frame.BorderSizePixel = 0
 	frame.Parent = slot
 	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+	local popupStroke = Instance.new("UIStroke", frame)
+	popupStroke.Color = Color3.fromRGB(125, 100, 255)
+	popupStroke.Thickness = 1
+	popupStroke.Transparency = 0.3
 
 	local bar = Instance.new("Frame")
 	bar.Size = UDim2.new(0, 3, 1, -10)
@@ -1430,10 +1479,11 @@ layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
 layout.Padding = UDim.new(0, 6)
 
 local function notify(title, message, duration, color)
+	playStartupSound()
 	title = title or "提示"
 	message = message or ""
 	duration = duration or 3
-	color = color or Color3.fromRGB(56, 189, 248)
+	color = color or Color3.fromRGB(142, 105, 255)
 
 	local slot = Instance.new("Frame")
 	slot.Size = UDim2.fromOffset(250, 56)
@@ -1443,10 +1493,14 @@ local function notify(title, message, duration, color)
 	local frame = Instance.new("Frame")
 	frame.Size = UDim2.new(1, 0, 1, 0)
 	frame.Position = UDim2.new(1, 40, 0, 0)   -- 初始在屏幕右侧外
-	frame.BackgroundColor3 = Color3.fromRGB(22, 24, 31)
+	frame.BackgroundColor3 = Color3.fromRGB(9, 11, 25)
 	frame.BorderSizePixel = 0
 	frame.Parent = slot
 	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+	local popupStroke = Instance.new("UIStroke", frame)
+	popupStroke.Color = Color3.fromRGB(125, 100, 255)
+	popupStroke.Thickness = 1
+	popupStroke.Transparency = 0.3
 
 	local bar = Instance.new("Frame")
 	bar.Size = UDim2.new(0, 3, 1, -10)
@@ -1523,10 +1577,11 @@ layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
 layout.Padding = UDim.new(0, 6)
 
 local function notify(title, message, duration, color)
+	playStartupSound()
 	title = title or "提示"
 	message = message or ""
 	duration = duration or 3
-	color = color or Color3.fromRGB(56, 189, 248)
+	color = color or Color3.fromRGB(142, 105, 255)
 
 	local slot = Instance.new("Frame")
 	slot.Size = UDim2.fromOffset(250, 56)
@@ -1536,10 +1591,14 @@ local function notify(title, message, duration, color)
 	local frame = Instance.new("Frame")
 	frame.Size = UDim2.new(1, 0, 1, 0)
 	frame.Position = UDim2.new(1, 40, 0, 0)   -- 初始在屏幕右侧外
-	frame.BackgroundColor3 = Color3.fromRGB(22, 24, 31)
+	frame.BackgroundColor3 = Color3.fromRGB(9, 11, 25)
 	frame.BorderSizePixel = 0
 	frame.Parent = slot
 	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+	local popupStroke = Instance.new("UIStroke", frame)
+	popupStroke.Color = Color3.fromRGB(125, 100, 255)
+	popupStroke.Thickness = 1
+	popupStroke.Transparency = 0.3
 
 	local bar = Instance.new("Frame")
 	bar.Size = UDim2.new(0, 3, 1, -10)
@@ -1617,10 +1676,11 @@ layout.HorizontalAlignment = Enum.HorizontalAlignment.Right
 layout.Padding = UDim.new(0, 6)
 
 local function notify(title, message, duration, color)
+	playStartupSound()
 	title = title or "提示"
 	message = message or ""
 	duration = duration or 3
-	color = color or Color3.fromRGB(56, 189, 248)
+	color = color or Color3.fromRGB(142, 105, 255)
 
 	local slot = Instance.new("Frame")
 	slot.Size = UDim2.fromOffset(250, 56)
@@ -1630,10 +1690,14 @@ local function notify(title, message, duration, color)
 	local frame = Instance.new("Frame")
 	frame.Size = UDim2.new(1, 0, 1, 0)
 	frame.Position = UDim2.new(1, 40, 0, 0)   -- 初始在屏幕右侧外
-	frame.BackgroundColor3 = Color3.fromRGB(22, 24, 31)
+	frame.BackgroundColor3 = Color3.fromRGB(9, 11, 25)
 	frame.BorderSizePixel = 0
 	frame.Parent = slot
 	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+	local popupStroke = Instance.new("UIStroke", frame)
+	popupStroke.Color = Color3.fromRGB(125, 100, 255)
+	popupStroke.Thickness = 1
+	popupStroke.Transparency = 0.3
 
 	local bar = Instance.new("Frame")
 	bar.Size = UDim2.new(0, 3, 1, -10)
